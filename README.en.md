@@ -242,6 +242,7 @@ Optional alpha.3 Native/PTC composition smoke (requires a local alpha.3 install)
 
 ```bash
 DSH_ALPHA3_ROOT=/path/to/dsh-install npm run verify:alpha3-tools
+DSH_ALPHA3_ROOT=/path/to/dsh-install npm run verify:alpha3-client
 ```
 
 ## Related files

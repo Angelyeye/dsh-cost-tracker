@@ -27,7 +27,8 @@
     "token-format.js",
     "fast-tier.js",
     "docs/UPGRADING-0.2.3.md",
-    "scripts/verify-alpha3-tools.mjs"
+    "scripts/verify-alpha3-tools.mjs",
+    "scripts/verify-alpha3-client-lifecycle.mjs"
   ],
   "exports": {
     ".": "./index.js",
@@ -40,7 +41,8 @@
   },
   "scripts": {
     "test": "node test/storage.test.js && node test/pricing.test.js && node test/peak-holidays.test.js && node test/volcengine-plan.test.js && node test/volcengine-host.test.js && node test/config.test.js && node test/recompute.test.js && node test/credstore.test.js && node test/vendor-catalog.test.js && node test/price-sync.test.js && node test/import.test.js && node test/balance-account.test.js && node test/session-log-v4.test.js && node test/settings-compat.test.js && node test/client-registration.test.js && node test/ui-display.test.js && node test/client-render.test.js && node test/cloud-read.test.js && node --no-warnings test/cloud-view-e2e.test.js && node test/sync.test.js && node test/view.test.js && node test/time-range.test.js && node test/release-notes.test.js && node test/fast-tier.test.js && node test/token-format.test.js && node test/tool-registry.test.js",
-    "verify:alpha3-tools": "node scripts/verify-alpha3-tools.mjs"
+    "verify:alpha3-tools": "node scripts/verify-alpha3-tools.mjs",
+    "verify:alpha3-client": "node scripts/verify-alpha3-client-lifecycle.mjs"
   },
   "keywords": [
     "dsh-plugin",

@@ -163,7 +163,7 @@ const React = {
  * view 模块是在 bundle factory 里**一次性**解析的（requireLocal），所以要验证
  * 「取到 / 取不到」两条路径，必须分别实例化，而不是事后切换。
  */
-function makeModule({ view = null, syncView = 'local', boot = null, querySelector = null, noSlots = false } = {}) {
+function makeModule({ view = null, syncView = 'local', boot = null, querySelector = null, noSlots = false, lateSlots = false } = {}) {
   let captured = null
   const apiLog = []
   const styleTags = []
@@ -212,7 +212,8 @@ function makeModule({ view = null, syncView = 'local', boot = null, querySelecto
     throw new Error('未预期的模块: ' + spec)
   }
 
-  const out = { bundleId: captured && captured.id, meta: captured && captured.meta, section: null, sectionMeta: null, icon: null, iconMeta: null, card: null, cardMeta: null, injected: [], applyError: '', surfaces: {}, apiLog, styleTags, warnings }
+  const out = { bundleId: captured && captured.id, meta: captured && captured.meta, section: null, sectionMeta: null, icon: null, iconMeta: null, card: null, cardMeta: null, injected: [], pendingInjects: [], provideSlots: null, applyError: '', surfaces: {}, apiLog, styleTags, warnings }
+  let slotsAvailable = !noSlots && !lateSlots
   const slots = {
     entries: () => [],
     inject: (name, cb) => { out.injected.push(name); try { cb() } catch (e) { out.injected.push('!!' + name + ':' + e.message) } return () => {} },
@@ -225,10 +226,23 @@ function makeModule({ view = null, syncView = 'local', boot = null, querySelecto
       return () => {}
     },
   }
+  out.provideSlots = () => {
+    slotsAvailable = true
+    const scope = { get: (n) => (n === 'slots' ? slots : undefined) }
+    for (const pending of out.pendingInjects.splice(0)) {
+      try { pending.cb(scope) } catch (e) { out.applyError = String(e && e.message ? e.message : e) }
+    }
+  }
+  const ctx = {
+    get: (n) => (slotsAvailable && n === 'slots' ? slots : undefined),
+    effect: () => () => {},
+    // 复刻 Cordis 的分阶段注入：服务缺席时回调保持 pending，服务出现后才执行。
+    inject: (names, cb) => { out.pendingInjects.push({ names, cb }); return () => {} },
+  }
   if (captured) {
     try {
       const mod = captured.factory(reqShim)
-      try { mod.apply({ get: (n) => (!noSlots && n === 'slots' ? slots : undefined), effect: () => () => {} }) } catch (e) { out.applyError = String(e && e.message ? e.message : e) }
+      try { mod.apply(ctx) } catch (e) { out.applyError = String(e && e.message ? e.message : e) }
     } catch (e) { out.applyError = String(e && e.message ? e.message : e) }
   }
   return out
@@ -336,15 +350,34 @@ check('index.js 不再包含运行时宿主文件改写（nav-icon 补丁已移�
   !/ensureNavIconPatch|NAV_ICON_BRANCH/.test(readFileSync(join(root, 'index.js'), 'utf8')))
 
 
-console.log('[1b] 自定义 Web roster 缺 slots：明确 warning、不白屏')
+console.log('[1b] 自定义 Web roster 缺 slots：服务始终缺席时 warning、不白屏')
 {
   const noSlots = makeModule({ noSlots: true })
-  check('apply() 不抛错', noSlots.applyError === '', noSlots.applyError)
-  check('输出一次定位到插件与 ui-slots 的 warning',
+  check('apply() 不抛错（未因必需注入而跳过）', noSlots.applyError === '', noSlots.applyError)
+  check('apply 立即执行并挂起 ctx.inject，而不是静默返回',
+    noSlots.pendingInjects.length === 1 && noSlots.pendingInjects[0].names.includes('slots'),
+    JSON.stringify(noSlots.pendingInjects.map((p) => p.names)))
+  check('等待期内不抢先告警（宿主可能仍在装配）', noSlots.warnings.length === 0, JSON.stringify(noSlots.warnings))
+  await new Promise((resolve) => setTimeout(resolve, 320))
+  check('服务始终缺席时输出一次定位到插件与 ui-slots 的 warning',
     noSlots.warnings.length === 1 && noSlots.warnings[0].includes('dsh-cost-tracker')
       && noSlots.warnings[0].includes('slots') && noSlots.warnings[0].includes('@deepseek-ai/dsh-client-ui-slots'),
     JSON.stringify(noSlots.warnings))
   check('slots 缺失时不注册任何插槽（不抛未捕获异常）', noSlots.injected.length === 0, JSON.stringify(noSlots.injected))
+}
+
+console.log('[1c] slots 服务晚到：自动挂载且不误报 warning')
+{
+  const late = makeModule({ lateSlots: true })
+  check('apply() 不抛错', late.applyError === '', late.applyError)
+  check('slots 未到时先挂起 ctx.inject', late.pendingInjects.length === 1, JSON.stringify(late.pendingInjects.map((p) => p.names)))
+  late.provideSlots()
+  check('服务出现后注册全部插槽（与直接挂载同一套入口）',
+    late.injected.includes('settings.section') && late.injected.includes('settings.section.icon')
+      && late.injected.includes('conversation.composer.dock') && late.injected.includes('sidebar.footer.action'),
+    JSON.stringify(late.injected))
+  await new Promise((resolve) => setTimeout(resolve, 320))
+  check('晚到挂载后不再输出 warning', late.warnings.length === 0, JSON.stringify(late.warnings))
 }
 
 console.log('[2] 渲染「花费统计」页（已配置且已同步成功）')

@@ -82,7 +82,7 @@ console.log('[3] 未使用 alpha.3 已移除/未提供的旧执行器接口')
     !/tool-executor-(native|ptc)/.test(source))
 }
 
-console.log('[4] 代表性工具可直接 execute（注册对象不是空壳）')
+console.log('[4] 全部 7 个工具各执行一次成功调用（注册对象不是空壳）')
 {
   const prices = await registered.get('cost_prices').execute({})
   check('cost_prices 返回价格时代与峰谷规则',
@@ -108,6 +108,31 @@ console.log('[4] 代表性工具可直接 execute（注册对象不是空壳）'
 
   const sync = await registered.get('cost_sync').execute({ action: 'status' })
   check('cost_sync(status) 返回非空状态对象', !!sync && typeof sync === 'object' && Object.keys(sync).length > 0)
+  const syncText = registered.get('cost_sync').output.render({ action: 'status' }, sync)
+  check('cost_sync 的 output.render 产出文本块',
+    Array.isArray(syncText) && syncText[0] && syncText[0].text.includes('云端同步'))
+
+  const recompute = await registered.get('cost_recompute').execute({})
+  check('cost_recompute(默认试算) 返回扫描/修正口径且 ok',
+    !!recompute && recompute.ok === true && typeof recompute.scanned === 'number' && typeof recompute.changed === 'number',
+    JSON.stringify(recompute && Object.keys(recompute)))
+  const recomputeText = registered.get('cost_recompute').output.render({}, recompute)
+  check('cost_recompute 的 output.render 产出文本块',
+    Array.isArray(recomputeText) && recomputeText[0] && recomputeText[0].text.includes('费用重算'))
+
+  const imported = await registered.get('cost_import').execute({})
+  check('cost_import(默认状态) 返回累计导入口径',
+    !!imported && typeof imported.totalImported === 'number' && typeof imported.autoImport === 'boolean',
+    JSON.stringify(imported && Object.keys(imported)))
+  const importText = registered.get('cost_import').output.render({}, imported)
+  check('cost_import 的 output.render 产出文本块',
+    Array.isArray(importText) && importText[0] && importText[0].text.includes('历史导入状态'))
+
+  const reset = await registered.get('cost_reset').execute({})
+  check('cost_reset 返回清空条数', !!reset && typeof reset.cleared === 'number', JSON.stringify(reset))
+  const resetText = registered.get('cost_reset').output.render({}, reset)
+  check('cost_reset 的 output.render 产出文本块',
+    Array.isArray(resetText) && resetText[0] && /已清空 \d+ 条花费记录/.test(resetText[0].text))
 }
 
 console.log('[5] 错误参数不使进程崩溃（结构化错误由工具自身决定）')

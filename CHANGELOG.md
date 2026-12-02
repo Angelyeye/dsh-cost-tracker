@@ -13,7 +13,7 @@
 - **前端 React 19**：客户端只使用 `createElement` / `useState` / `useEffect` / `useRef`，无 React 19 已移除 API；真实 alpha.3 浏览器验证看板、侧边栏、图标渲染，无 React 错误。 ｜ No removed React APIs are used; the real alpha.3 client was exercised in a browser.
 - **样式与隔离**：样式表改由 bundle 的 `meta().stylesheets` 注册（`src/client/cost-tracker.css`），alpha.3 renderer 安装为 `style[data-plugin][data-path]`，`style` / `scriptandstyle` 下自动包 `@scope`；`0.2.2-rc.5` 的 renderer 不识别 `meta`，保留条件触发的旧 `<style data-plugin-css>` 兜底。 ｜ Styles are registered through `meta().stylesheets` on alpha.3 with an rc.5-only fallback tag.
 - **导航图标**：改用官方 `settings.section.icon` 插槽（`id: cost-dashboard`，与 `settings.section` 一致），删除启动期改写宿主 `dsh-client-ui-settings-general/lib/client.js` 的 `ensureNavIconPatch()` 及其调用；不再创建 `.cost-tracker-bak`。 ｜ The navigation icon now uses the official slot; host-file patching is gone.
-- **依赖与 roster**：不直接依赖 `ui-slots` / `ui-primitives` / `ui-dockkit`；自定义 Web roster 缺 `slots` 时输出一次可定位的 warning，不白屏、不抛未捕获异常。 ｜ No direct dependency on the new dynamic UI packages; a missing `slots` service now warns instead of failing silently.
+- **依赖与 roster**：不直接依赖 `ui-slots` / `ui-primitives` / `ui-dockkit`；`slots` 不再声明为 Cordis 必需注入（必需注入缺失时 fiber 会一直 pending、`apply()` 不执行，warning 不可达），改为 `apply()` 内用分阶段 `ctx.inject(["slots"])` 等待服务：服务晚到仍自动挂载，始终缺席时 250ms 后输出一次含插件名 / `slots` / `@deepseek-ai/dsh-client-ui-slots` 的 warning，不抛未捕获异常。 ｜ `slots` is no longer a required Cordis injection; apply runs, waits for a late service, and warns once if it never arrives.
 - **settings / pi-ai**：只读 `settings.describe()` 的 `llm-pi-ai` 配置；用户 provider 与部署方追加的模型路由均可读取，不写回用户配置。 ｜ `llm-pi-ai` is read-only, including deployment-added routes.
 - **版本范围**：`package.json` 版本 `1.13.0`、`index.js` 的 `PLUGIN_VERSION` 同步；`engines.dsh` 改为 `>=0.1.0-rc.1 || >=0.2.2-rc.5 || >=0.2.3-alpha.3`；移除过期的 `dsh.client.inject: ["@deepseek-ai/dsh-client-runtime"]`（bundle 实际只 `require("react")`）；CI 固定 Node `24.22.3`。 ｜ Version/engines/CI were updated, and a stale client inject entry was removed.
 
@@ -36,10 +36,10 @@
 <!-- release: 测试 -->
 ### 四、测试门禁与覆盖 @Angelyeye
 
-- `npm test` 纳入此前遗漏的 `test/fast-tier.test.js`、`test/token-format.test.js`，并新增 `test/tool-registry.test.js`；当前串联 **26** 个测试文件。 ｜ Two previously omitted suites and a new tool-contract suite are now part of `npm test`.
-- `client-registration.test.js` 新增 alpha.3 loader 四形态与 `meta().stylesheets` 契约；`client-render.test.js` 新增 meta/rc.5 双路径、`settings.section.icon`、缺 slots warning 断言；`settings-compat.test.js` 新增 alpha.3 pi-ai 形状。 ｜ New assertions cover the alpha.3 loader, style metadata, icon slot, missing slots and pi-ai settings.
+- `npm test` 纳入此前遗漏的 `test/fast-tier.test.js`、`test/token-format.test.js`，并新增 `test/tool-registry.test.js`；当前串联 **26** 个测试文件、**862** 条 PASS（Node `24.22.3`，exit 0）。 ｜ Two previously omitted suites and a new tool-contract suite are now part of `npm test`; 26 files / 862 PASS.
+- `client-registration.test.js` 新增 alpha.3 loader 四形态、live 模式下 `pendingQueue` 残留的护栏形态、`meta().stylesheets` 与空 `inject` 契约；`client-render.test.js` 新增 meta/rc.5 双路径、`settings.section.icon`、缺 slots warning、slots 晚到挂载断言；`tool-registry.test.js` 对全部 7 个工具各执行一次并检查 `output.render`；`settings-compat.test.js` 新增 alpha.3 pi-ai 形状。 ｜ New assertions cover the alpha.3 loader (including retained pendingQueue in live mode), style metadata, icon slot, late/missing slots, all seven tool executes and pi-ai settings.
 - 真实宿主验证：alpha.3（默认 / `style` / `scriptandstyle`）与 rc.5 均验证看板、侧边栏、图标、HTTP API 200 与本插件 0 console error；alpha.3 启动前后宿主设置外壳 SHA-256 与 mtime 不变。 ｜ Both hosts were exercised in a browser, including isolation modes.
-- 新增 `scripts/verify-alpha3-tools.mjs`（`npm run verify:alpha3-tools`）：在 alpha.3 上验证 7 个 Native 工具与 7 个 PTC bindings。 ｜ New optional smoke verifies Native/PTC composition on alpha.3.
+- 新增 `scripts/verify-alpha3-tools.mjs`（`npm run verify:alpha3-tools`）：在 alpha.3 上验证 7 个 Native 工具与 7 个 PTC bindings；新增 `scripts/verify-alpha3-client-lifecycle.mjs`（`npm run verify:alpha3-client`）：用 alpha.3 真实 Cordis 验证必需注入反例、缺 slots warning 可达、slots 先到/晚到均挂载。 ｜ New optional smokes verify Native/PTC composition and the real Cordis client lifecycle on alpha.3.
 
 <!-- release: 文档更新 -->
 ### 五、升级说明与已知不兼容项 @Angelyeye
@@ -54,6 +54,7 @@
 - `style` / `scriptandstyle` 隔离下，`[data-slot="sidebar.footer.action"]` 宿主布局规则不生效；`script` 隔离下跨 realm 的 `window` 事件不互通。 ｜ Host-level sidebar layout selectors and cross-realm window events do not apply under isolation.
 - 依赖旧 `style[data-plugin-css="cost-tracker-plugin"]` 的外部脚本/主题在 alpha.3 上需改用 `data-path`。 ｜ External selectors targeting the old style tag must switch to `data-path` on alpha.3.
 - 真实 Native 模型直调与 PTC `run_code` 嵌套执行未验证（缺少 mock/replay 或测试凭据）。 ｜ Real model tool execution remains unverified without B1.
+- 输入区胶囊未在真实会话中渲染验证（只由 `client-render.test.js` 组件测试覆盖）；`0.2.3+` 但未实装 `meta().stylesheets` 的自建 shell 可能丢样式（能力门只看 release 版本）。 ｜ The composer pill is component-tested only, and a 0.2.3+ custom shell without the meta renderer may lose styles.
 
 ## v1.12.0(2026-11-18)
 

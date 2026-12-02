@@ -242,6 +242,7 @@ npm test
 
 ```bash
 DSH_ALPHA3_ROOT=/path/to/dsh-install npm run verify:alpha3-tools
+DSH_ALPHA3_ROOT=/path/to/dsh-install npm run verify:alpha3-client
 ```
 
 ## 相关文件

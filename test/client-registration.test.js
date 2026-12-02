@@ -346,6 +346,58 @@ console.log('\n[9] live 模式：factories 已有其他插件时不误报')
   check('本插件 id 写入 factories', factories.has(pkg.name))
 }
 
+// ---------- [9b] alpha.3 live 形态：mode=live 但 pendingQueue 残留 ----------
+// ClientModuleSystem 在 boot 后只把 mode 改成 live 并 splice pendingQueue，
+// 数组本身仍然存在。护栏必须按 mode 判断，不能被残留的 pendingQueue 误判成 queue 模式。
+console.log('\n[9b] live 模式（pendingQueue 残留）仍能发现宿主静默丢弃注册')
+{
+  const factories = new Map([['@other/plugin-a', () => ({})]])
+  const queue = []
+  const errors = []
+  const loader = {
+    mode: 'live',
+    pendingQueue: queue,
+    // 模拟宿主没有把本次注册写入 factories（静默丢弃）。
+    load: (reg) => queue.push(reg),
+    factories,
+  }
+  const sandbox = {
+    window: { __ModuleLoader__: loader },
+    console: { log: () => {}, warn: () => {}, error: (...a) => errors.push(a.map(String).join(' ')) },
+    document: { currentScript: null },
+    location: { search: '' },
+  }
+  sandbox.globalThis = sandbox
+  runInContext(source, createContext(sandbox), { filename: 'client.js（alpha.3 live/pendingQueue 残留）' })
+  check('live 模式静默丢弃注册时明确报错',
+    errors.some((e) => e.includes('注册名与包名不一致')), `errors=${JSON.stringify(errors)}`)
+  check('报错点明期望的包名', errors.some((e) => e.includes(pkg.name)))
+}
+
+// ---------- [9c] 同上但注册正常写入 factories：不得误报 ----------
+console.log('\n[9c] live 模式（pendingQueue 残留）+ 正常注册不误报')
+{
+  const factories = new Map([['@other/plugin-a', () => ({})]])
+  const queue = []
+  const errors = []
+  const loader = {
+    mode: 'live',
+    pendingQueue: queue,
+    load: (reg) => factories.set(stripClientSuffix(reg.id), reg.factory),
+    factories,
+  }
+  const sandbox = {
+    window: { __ModuleLoader__: loader },
+    console: { log: () => {}, warn: () => {}, error: (...a) => errors.push(a.map(String).join(' ')) },
+    document: { currentScript: null },
+    location: { search: '' },
+  }
+  sandbox.globalThis = sandbox
+  runInContext(source, createContext(sandbox), { filename: 'client.js（alpha.3 live 正常）' })
+  check('live 模式正常注册 0 条本插件错误', errors.length === 0, JSON.stringify(errors))
+  check('本插件 id 写入 factories', factories.has(pkg.name))
+}
+
 // ---------- [10] 无 factories + 空 pendingQueue：不得包装 load / 不得误报 ----------
 console.log('\n[10] 空 queue、无 factories：不包装 load')
 {
@@ -371,6 +423,14 @@ console.log('\n[11] meta().stylesheets 样式注册契约')
 {
   const { registration } = runBundle(pkg.name)
   check('注册对象存在', !!registration && registration.id === pkg.name)
+  const mod = registration.factory(() => ({
+    createElement: () => null, useState: (v) => [v, () => {}], useEffect: () => {}, useRef: () => ({ current: null }),
+  }))
+  check('不以 slots 作为 Cordis 必需注入（否则必需服务缺席时 apply 永不执行）',
+    Array.isArray(mod.inject) && mod.inject.length === 0,
+    JSON.stringify(mod.inject))
+  check('apply 用分阶段 ctx.inject(["slots"]) 等待服务并保留缺服务告警',
+    /ctx\.inject\(\["slots"\]/.test(source) && /slots 服务缺失/.test(source))
   check('meta 是函数', !!registration && typeof registration.meta === 'function')
   let meta = null
   try { meta = registration.meta() } catch (e) { meta = { error: String(e && e.message ? e.message : e) } }

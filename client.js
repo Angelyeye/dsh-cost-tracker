@@ -25,7 +25,6 @@
  * 注：文件末尾的注册名护栏另有一份**刻意独立**的字面量副本，见那里的说明。
  */
 var DSH_BUNDLE_ID = "@angelyeye/dsh-cost-tracker";
-/** 本插件样式表的稳定标识（data-plugin-css 值，用于去重与盘点）。 */
 /** rc.5 及更老宿主手工注入时的 data-plugin-css 标识（去重与盘点）。 */
 var DSH_STYLE_TAG_ID = "cost-tracker-plugin";
 /** alpha.3 renderer 安装样式时写入 data-path 的稳定路径。 */
@@ -3232,58 +3231,100 @@ var DSH_REGISTRATION = {
 			return e(CostDock, props || {});
 		}
 
-		const inject = ["slots"];
+		// 不能把 slots 声明成**必需注入**：Cordis 在必需服务缺席时让 fiber 保持
+		// pending，apply() 根本不会执行，apply 内的缺 slots 诊断就永远不可达
+		// （alpha.3 的 boot audit 只会显示 “waiting for activation”）。这里改为空注入，
+		// 用 ctx.inject 保留“服务晚到时自动挂载”，并用看门狗在始终缺席时告警。
+		const inject = [];
+		var SLOTS_WARN_DELAY_MS = 250;
 		function apply(ctx) {
 			applyStyles(ctx);
-			const slots = ctx.get("slots");
-			if (slots === undefined) {
-				// 自定义 Web roster 可能没有 ui-slots 行：给出可定位的提示，不抛异常/不白屏。
+			let installed = false;
+			function mount(slots) {
+				if (installed || slots === undefined) return;
+				installed = true;
+				// 「花费统计」设置分区：看板 + 页头齿轮进入的配置页（见 CostSection 注释）
+				slots.inject("settings.section", () => slots.register(
+					{ name: "settings.section", id: COST_SECTION_ID, order: 30, label: "花费统计" },
+					() => e(CostSection, {}),
+				));
+				// 侧边栏分区图标：官方 settings.section.icon 插槽（list/inline，按 id 过滤）。
+				// alpha.3 的 settings shell 按 `{ only: row.id, fallback: navIcon(row.id) }` 渲染，
+				// 因此 id 必须与 settings.section 完全一致；插槽缺失时宿主自动回落齿轮。
+				slots.inject("settings.section.icon", () => slots.register(
+					{ name: "settings.section.icon", id: COST_SECTION_ID, order: 30 },
+					// 注意：pluginIcon 是返回 svg 元素的普通函数，不是组件；直接调用，
+					// 否则会把 { size } 当成数字传进 width/height（渲染出 [object Object]）。
+					(props) => pluginIcon((props && props.size) || 16),
+				));
+				// 插件配置卡片（设置 → 插件 → 插件配置）：以 settings 命名空间为键，**兼容入口**。
+				// 这里必须**无条件** inject，不能拿 slots.entries(key).length 当"插槽是否存在"的探测：
+				// entries 数的是"已经注册进该槽的条目"，而条目正是由各插件在插槽声明后才注册的，
+				// 所以在插件 apply 阶段它恒为空 —— 用探测就会把卡片永远挡在门外（1.8.0 的缺陷）。
+				// 宿主的官方卡片（dsh-client-ui-settings-plugins）与 dsh-context 都是无条件 inject：
+				// 插槽未声明时回调不触发、声明时自动触发，既不会误判也不需要重试。
+				//
+				// v1.9.3：DSH 0.1.7-alpha.2 起宿主已删除该插槽（「内置插件」分区改为只读清单），
+				// 回调自然不触发 ⇒ 保留注册在 0.1.7+ 上是零成本的空操作；
+				// 仍声明该插槽的旧宿主照旧显示这张卡片，且它与分区内配置页共用 ConfigPanel，
+				// 字段、校验、写接口完全一致（只是外壳不同）。
+				const pluginItemKey = "settings.plugin.item";
+				slots.inject(pluginItemKey, () => slots.register(
+					{ name: pluginItemKey, key: "cost-tracker" },
+					() => e(ConfigPanel, { mode: "card" }),
+				));
+				slots.inject("conversation.composer.dock", () => slots.register(
+					{ name: "conversation.composer.dock", id: "cost", order: 1 },
+					(props) => e(StatusLine, props || {}),
+				));
+				// 侧边栏底部峰谷时段条 + 切换前弹窗（常驻，无需活跃会话；wide=false 为窄栏态）
+				slots.inject("sidebar.footer.action", () => slots.register(
+					{ name: "sidebar.footer.action", id: "cost-peak", order: 8 },
+					(props) => e(PeakSidebar, props || {}),
+				));
+			}
+
+			var current = ctx.get("slots");
+			if (current !== undefined) { mount(current); return; }
+
+			// 自定义 Web roster 可能没有 ui-slots / ui-renderer 行：给出可定位的
+			// 提示，不抛异常/不白屏。宿主装配期间服务可能晚到，因此先用
+			// ctx.inject 等待；只有等待超时才告警。
+			var warned = false;
+			var warningTimer = null;
+			function warnMissingSlots() {
+				if (warned) return;
+				warned = true;
 				if (typeof console !== "undefined" && console.warn) {
 					console.warn("[dsh-cost-tracker] slots 服务缺失：插件 UI 无法挂载（看板/胶囊/侧边栏）。"
 						+ "请在 Web profile 的 bundles/roster 中加入 @deepseek-ai/dsh-client-ui-slots；"
 						+ "插件记账与 Agent 工具不受影响。");
 				}
-				return;
 			}
-			// 「花费统计」设置分区：看板 + 页头齿轮进入的配置页（见 CostSection 注释）
-			slots.inject("settings.section", () => slots.register(
-				{ name: "settings.section", id: COST_SECTION_ID, order: 30, label: "花费统计" },
-				() => e(CostSection, {}),
-			));
-			// 侧边栏分区图标：官方 settings.section.icon 插槽（list/inline，按 id 过滤）。
-			// alpha.3 的 settings shell 按 `{ only: row.id, fallback: navIcon(row.id) }` 渲染，
-			// 因此 id 必须与 settings.section 完全一致；插槽缺失时宿主自动回落齿轮。
-			slots.inject("settings.section.icon", () => slots.register(
-				{ name: "settings.section.icon", id: COST_SECTION_ID, order: 30 },
-				// 注意：pluginIcon 是返回 svg 元素的普通函数，不是组件；直接调用，
-				// 否则会把 { size } 当成数字传进 width/height（渲染出 [object Object]）。
-				(props) => pluginIcon((props && props.size) || 16),
-			));
-			// 插件配置卡片（设置 → 插件 → 插件配置）：以 settings 命名空间为键，**兼容入口**。
-			// 这里必须**无条件** inject，不能拿 slots.entries(key).length 当"插槽是否存在"的探测：
-			// entries 数的是"已经注册进该槽的条目"，而条目正是由各插件在插槽声明后才注册的，
-			// 所以在插件 apply 阶段它恒为空 —— 用探测就会把卡片永远挡在门外（1.8.0 的缺陷）。
-			// 宿主的官方卡片（dsh-client-ui-settings-plugins）与 dsh-context 都是无条件 inject：
-			// 插槽未声明时回调不触发、声明时自动触发，既不会误判也不需要重试。
-			//
-			// v1.9.3：DSH 0.1.7-alpha.2 起宿主已删除该插槽（「内置插件」分区改为只读清单），
-			// 回调自然不触发 ⇒ 保留注册在 0.1.7+ 上是零成本的空操作；
-			// 仍声明该插槽的旧宿主照旧显示这张卡片，且它与分区内配置页共用 ConfigPanel，
-			// 字段、校验、写接口完全一致（只是外壳不同）。
-			const pluginItemKey = "settings.plugin.item";
-			slots.inject(pluginItemKey, () => slots.register(
-				{ name: pluginItemKey, key: "cost-tracker" },
-				() => e(ConfigPanel, { mode: "card" }),
-			));
-			slots.inject("conversation.composer.dock", () => slots.register(
-				{ name: "conversation.composer.dock", id: "cost", order: 1 },
-				(props) => e(StatusLine, props || {}),
-			));
-			// 侧边栏底部峰谷时段条 + 切换前弹窗（常驻，无需活跃会话；wide=false 为窄栏态）
-			slots.inject("sidebar.footer.action", () => slots.register(
-				{ name: "sidebar.footer.action", id: "cost-peak", order: 8 },
-				(props) => e(PeakSidebar, props || {}),
-			));
+			var hasInject = typeof ctx.inject === "function";
+			if (hasInject) {
+				try {
+					ctx.inject(["slots"], function (scope) {
+						if (warningTimer !== null) clearTimeout(warningTimer);
+						mount(scope.get("slots"));
+					});
+				} catch (e) {
+					// 旧宿主没有分阶段 inject：退化为一次性提示（不阻断启动）。
+					hasInject = false;
+				}
+			}
+			if (hasInject && typeof setTimeout === "function") {
+				warningTimer = setTimeout(function () {
+					if (ctx.get("slots") === undefined) warnMissingSlots();
+				}, SLOTS_WARN_DELAY_MS);
+				if (typeof ctx.effect === "function") {
+					ctx.effect(function () {
+						return function () { clearTimeout(warningTimer); };
+					}, "cost-tracker: slots watchdog");
+				}
+			} else {
+				warnMissingSlots();
+			}
 		}
 
 		exports.apply = apply;
@@ -3367,7 +3408,11 @@ window.__ModuleLoader__.load(DSH_REGISTRATION);
 	// 第 2 层：自己的 id 正确，但 loader 已进入 live 模式且 factories 里没有自己，
 	// 说明加载器没有接受本次注册（例如宿主静默丢弃），仍应明确报错。
 	// queue 模式下 load() 只是入队、factories 可能尚未定义，不能据此误报。
-	var inQueueMode = Array.isArray(loader.pendingQueue);
+	// 注意：alpha.3 的 ClientModuleSystem 在 boot 后只把 mode 改成 "live"，
+	// 并**保留** pendingQueue 数组（仅 splice(0)），所以不能只看 pendingQueue 是否存在。
+	var inQueueMode = loader.mode !== undefined
+		? loader.mode !== "live"
+		: Array.isArray(loader.pendingQueue);
 	if (!inQueueMode
 		&& loader.factories && typeof loader.factories.has === "function"
 		&& !loader.factories.has(storedIdOf(_DSH_BUNDLE_ID))) {
