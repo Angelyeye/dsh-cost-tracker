@@ -11,6 +11,7 @@
 // `row.value` 是该条目 volatile 字段的**生效值**（apiKeyEnv 正是 volatile 字段）。
 // 本文件把两套 API 的行为、优先级与缓存都钉死。
 // ============================================================
+import { readFileSync } from 'node:fs'
 import { readSettingsSection, resetSettingsCache } from '../settings.js'
 
 let failures = 0
@@ -109,6 +110,36 @@ console.log('[5] 边界输入')
   eq(readSettingsSection({ get: () => ({}) }, ''), null, 'ns 为空串 → null')
   eq(readSettingsSection({ get: () => ({}) }, 123), null, 'ns 非字符串 → null')
   eq(readSettingsSection({}, 'llm-deepseek'), null, '两套 API 都没有 → null')
+}
+
+
+console.log('[6] alpha.3：用户 provider + 部署方追加的模型路由（插件只读）')
+{
+  // alpha.3 的 pi-ai 允许部署方在 describe() 的 value.providers 里追加路由，
+  // 而用户配置仍是同一份对象。插件只解析 apiKeyEnv，不得覆盖/回写任何 provider。
+  const value = {
+    providers: {
+      deepseek: { apiKeyEnv: 'USER_DEEPSEEK_KEY', models: ['deepseek-flash'] },
+      'corp-gateway': { apiKeyEnv: 'CORP_GATEWAY_KEY', baseUrl: 'https://llm.example.com' },
+    },
+    routes: [{ provider: 'corp-gateway', model: 'internal-*' }],
+  }
+  const snapshot = JSON.stringify(value)
+  let describeCalls = 0
+  const settings = { describe: () => { describeCalls++; return [{ ns: 'llm-pi-ai', value }] } }
+  const got = readSettingsSection(settings, 'llm-pi-ai')
+  eq(got && got.providers && got.providers.deepseek.apiKeyEnv, 'USER_DEEPSEEK_KEY', '读取用户 deepseek provider 的 apiKeyEnv')
+  eq(got && got.providers && got.providers['corp-gateway'].apiKeyEnv, 'CORP_GATEWAY_KEY', '读取部署追加路由的 apiKeyEnv')
+  check('插件未覆盖用户/部署配置（对象内容逐字不变）', JSON.stringify(value) === snapshot)
+  check('插件只读：未调用 settings.update/replace/mutate/write/prepareDocument',
+    !/settings\.(update|replace|mutate|write|prepareDocument)\s*\(/.test(readFileSync(new URL('../index.js', import.meta.url), 'utf8')))
+  readSettingsSection(settings, 'llm-pi-ai', 9000)
+  eq(describeCalls, 1, '同一 settings 实例 10s 内复用 describe 结果')
+
+  const missing = { describe: () => [{ ns: 'ui-settings', value: {} }] }
+  eq(readSettingsSection(missing, 'llm-pi-ai'), null, '无 llm-pi-ai 条目 → null（调用方回落默认 apiKeyEnv）')
+  const broken = { describe: () => { throw new Error('settings unavailable') } }
+  eq(readSettingsSection(broken, 'llm-pi-ai'), null, 'describe() 抛错 → null（不阻塞看板/余额）')
 }
 
 console.log('')

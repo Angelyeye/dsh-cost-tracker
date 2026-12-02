@@ -163,18 +163,19 @@ const React = {
  * view 模块是在 bundle factory 里**一次性**解析的（requireLocal），所以要验证
  * 「取到 / 取不到」两条路径，必须分别实例化，而不是事后切换。
  */
-function makeModule({ view = null, syncView = 'local' } = {}) {
+function makeModule({ view = null, syncView = 'local', boot = null, querySelector = null, noSlots = false } = {}) {
   let captured = null
   const apiLog = []
   const styleTags = []
+  const warnings = []
   const sandbox = {
-    window: {
+    window: Object.assign({
       __ModuleLoader__: { load: (reg) => { captured = reg } },
       Notification: function () {},
       addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => {},
       setTimeout, clearTimeout, setInterval, clearInterval,
       location: { search: '' },
-    },
+    }, boot === null ? {} : { __DSH_BOOT__: boot }),
     document: {
       createElement: (tagName) => {
         const el = {
@@ -188,7 +189,7 @@ function makeModule({ view = null, syncView = 'local' } = {}) {
       },
       head: { appendChild() {} },
       body: { appendChild() {}, removeChild() {} },
-      querySelector: () => null,
+      querySelector: (sel) => (typeof querySelector === 'function' ? querySelector(sel) : null),
       addEventListener: () => {}, removeEventListener: () => {},
     },
     localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
@@ -199,7 +200,8 @@ function makeModule({ view = null, syncView = 'local' } = {}) {
       apiLog.push({ name, args })
       return Promise.resolve({ ok: true, json: () => Promise.resolve(payloadFor(name, syncView, args)) })
     },
-    console, setTimeout, clearTimeout, setInterval, clearInterval,
+    console: Object.assign({}, console, { warn: (...a) => { warnings.push(a.map(String).join(' ')) } }),
+    setTimeout, clearTimeout, setInterval, clearInterval, queueMicrotask,
   }
   sandbox.globalThis = sandbox
   runInContext(source, createContext(sandbox), { filename: 'client.js' })
@@ -210,12 +212,13 @@ function makeModule({ view = null, syncView = 'local' } = {}) {
     throw new Error('未预期的模块: ' + spec)
   }
 
-  const out = { bundleId: captured && captured.id, section: null, card: null, cardMeta: null, injected: [], applyError: '', surfaces: {}, apiLog, styleTags }
+  const out = { bundleId: captured && captured.id, meta: captured && captured.meta, section: null, sectionMeta: null, icon: null, iconMeta: null, card: null, cardMeta: null, injected: [], applyError: '', surfaces: {}, apiLog, styleTags, warnings }
   const slots = {
     entries: () => [],
     inject: (name, cb) => { out.injected.push(name); try { cb() } catch (e) { out.injected.push('!!' + name + ':' + e.message) } return () => {} },
     register: (meta, render) => {
-      if (meta && meta.name === 'settings.section') out.section = render
+      if (meta && meta.name === 'settings.section') { out.sectionMeta = meta; out.section = render }
+      if (meta && meta.name === 'settings.section.icon') { out.iconMeta = meta; out.icon = render }
       if (meta && meta.name === 'settings.plugin.item') { out.cardMeta = meta; out.card = render }
       // 常驻落点（输入区胶囊 / 侧边栏时段条）：显隐必须能在渲染期判定，所以这里要拿到渲染函数
       if (meta && (meta.name === 'conversation.composer.dock' || meta.name === 'sidebar.footer.action')) out.surfaces[meta.name] = render
@@ -225,7 +228,7 @@ function makeModule({ view = null, syncView = 'local' } = {}) {
   if (captured) {
     try {
       const mod = captured.factory(reqShim)
-      try { mod.apply({ get: (n) => (n === 'slots' ? slots : undefined), effect: () => () => {} }) } catch (e) { out.applyError = String(e && e.message ? e.message : e) }
+      try { mod.apply({ get: (n) => (!noSlots && n === 'slots' ? slots : undefined), effect: () => () => {} }) } catch (e) { out.applyError = String(e && e.message ? e.message : e) }
     } catch (e) { out.applyError = String(e && e.message ? e.message : e) }
   }
   return out
@@ -318,6 +321,31 @@ check('apply() 不抛错', mod.applyError === '', mod.applyError)
 check('无条件 inject settings.plugin.item（旧宿主兼容入口）', mod.injected.includes('settings.plugin.item'), `injected=${JSON.stringify(mod.injected)}`)
 check('卡片条目键 = cost-tracker', !!mod.cardMeta && mod.cardMeta.key === 'cost-tracker', JSON.stringify(mod.cardMeta))
 check('注册了 settings.section（左侧「花费统计」入口）', typeof mod.section === 'function')
+check('无条件 inject settings.section.icon（导航图标走官方插槽）', mod.injected.includes('settings.section.icon'), `injected=${JSON.stringify(mod.injected)}`)
+check('图标 id 与 settings.section 完全一致（宿主按 only=row.id 过滤）',
+  !!mod.iconMeta && !!mod.sectionMeta && mod.iconMeta.id === 'cost-dashboard' && mod.sectionMeta.id === mod.iconMeta.id,
+  JSON.stringify({ icon: mod.iconMeta, section: mod.sectionMeta }))
+const iconState = typeof mod.icon === 'function' ? render(mod.icon, { size: 16, active: true }) : { errors: [{ message: 'no icon' }], nodes: [] }
+check('图标组件可渲染为 svg（接收 size/active props）',
+  iconState.errors.length === 0 && iconState.nodes.some((n) => n.name === 'svg'), describeErrors(iconState.errors))
+const iconEl = typeof mod.icon === 'function' ? mod.icon({ size: 16, active: true }) : null
+check('图标 width/height 是数字（不得把 props 对象塞进 svg 属性）',
+  !!iconEl && iconEl.props.width === 16 && iconEl.props.height === 16,
+  JSON.stringify(iconEl && { width: iconEl.props.width, height: iconEl.props.height }))
+check('index.js 不再包含运行时宿主文件改写（nav-icon 补丁已移除）',
+  !/ensureNavIconPatch|NAV_ICON_BRANCH/.test(readFileSync(join(root, 'index.js'), 'utf8')))
+
+
+console.log('[1b] 自定义 Web roster 缺 slots：明确 warning、不白屏')
+{
+  const noSlots = makeModule({ noSlots: true })
+  check('apply() 不抛错', noSlots.applyError === '', noSlots.applyError)
+  check('输出一次定位到插件与 ui-slots 的 warning',
+    noSlots.warnings.length === 1 && noSlots.warnings[0].includes('dsh-cost-tracker')
+      && noSlots.warnings[0].includes('slots') && noSlots.warnings[0].includes('@deepseek-ai/dsh-client-ui-slots'),
+    JSON.stringify(noSlots.warnings))
+  check('slots 缺失时不注册任何插槽（不抛未捕获异常）', noSlots.injected.length === 0, JSON.stringify(noSlots.injected))
+}
 
 console.log('[2] 渲染「花费统计」页（已配置且已同步成功）')
 hookSlots.clear()
@@ -816,22 +844,82 @@ console.log('[10] 法定节假日相位文案')
 // 被 removeOwnedStyles 清理时，连带把整块花费统计看板的样式一起删掉，
 // 表现为桌面端（Electron 外壳）看板退化成原生控件的无样式排版。
 // 宿主自带包的写法是 tag.dataset.plugin = "<包名>" —— 本断言钉住同一约定。
-console.log('[11] 自建样式表的 data-plugin 归属标记')
+console.log('[11] 样式双路径：meta().stylesheets（alpha.3）与手工 <style> 兜底（rc.5）')
 {
+  // ---- alpha.3：meta 由 renderer 安装，带 data-path；隔离模式自动 @scope ----
+  const alphaMod = makeModule({ view: REAL_VIEW, syncView: 'local' })
+  check('bundle 注册对象暴露 meta 函数（alpha.3 样式注册入口）', typeof alphaMod.meta === 'function')
+  let meta = null
+  try { meta = alphaMod.meta() } catch (e) { meta = { error: String(e && e.message ? e.message : e) } }
+  const sheets = (meta && meta.stylesheets) || {}
+  const paths = Object.keys(sheets)
+  check('meta 返回恰好一张样式表（src/client/cost-tracker.css）',
+    paths.length === 1 && paths[0] === 'src/client/cost-tracker.css', JSON.stringify(paths))
+  const metaCss = paths[0] && sheets[paths[0]] && typeof sheets[paths[0]].text === 'function'
+    ? sheets[paths[0]].text({ asset: (ref) => ref })
+    : ''
+  check('meta 样式正文含关键规则（.cost-wrap / .cost-card-value）',
+    typeof metaCss === 'string' && metaCss.includes('.cost-wrap') && metaCss.includes('.cost-card-value'),
+    `len=${typeof metaCss === 'string' ? metaCss.length : typeof metaCss}`)
+  check('源码含 meta:/stylesheets 注册（不是只靠 apply 期 DOM 注入）',
+    /meta: function \(\)/.test(source) && /stylesheets\[/.test(source) && /DSH_STYLESHEET_PATH/.test(source))
+
+  // alpha.3 隔离模式：启动图带 isolation -> renderer 接管，主文档不再手工注入
+  const isoMod = makeModule({
+    view: REAL_VIEW,
+    syncView: 'local',
+    boot: { entries: [{ id: '@angelyeye/dsh-cost-tracker', isolation: 'style' }] },
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+  check('alpha.3 隔离形态（boot.isolation）不再手工注入旧 <style>',
+    isoMod.styleTags.length === 0, `styleTags=${isoMod.styleTags.length}`)
+
+  // alpha.3 默认模式（未开隔离）：由 release 版本能力门判定 renderer 已接管，不重复注入
+  const defaultMod = makeModule({
+    view: REAL_VIEW,
+    syncView: 'local',
+    boot: { release: { version: '0.2.3-alpha.3' }, entries: [{ id: '@angelyeye/dsh-cost-tracker' }] },
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+  check('alpha.3 默认模式（0.2.3 release）不重复注入旧 <style>',
+    defaultMod.styleTags.length === 0, `styleTags=${defaultMod.styleTags.length}`)
+
+  // rc.5（0.2.2）没有 meta 能力：即使启动图存在也必须走兜底
+  const rc5Mod = makeModule({
+    view: REAL_VIEW,
+    syncView: 'local',
+    boot: { release: { version: '0.2.2-rc.5' }, entries: [{ id: '@angelyeye/dsh-cost-tracker' }] },
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+  check('rc.5（0.2.2 release）走手工 <style> 兜底',
+    rc5Mod.styleTags.length === 1, `styleTags=${rc5Mod.styleTags.length}`)
+
+  // 已有 renderer 安装的 data-path 样式时也不重复注入
+  const pathMod = makeModule({
+    view: REAL_VIEW,
+    syncView: 'local',
+    querySelector: (sel) => (String(sel).includes('[data-path]') ? {} : null),
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+  check('已有 style[data-plugin][data-path] 时跳过手工注入',
+    pathMod.styleTags.length === 0, `styleTags=${pathMod.styleTags.length}`)
+
+  // ---- rc.5：renderer 不识别 meta，必须走手工 <style> 兜底 ----
   const styleMod = makeModule({ view: REAL_VIEW, syncView: 'local' })
-  check('apply 期间注入了恰好一张样式表',
+  await new Promise((resolve) => setImmediate(resolve))
+  check('rc.5 形态（无 meta 支持标记）注入恰好一张兜底样式表',
     styleMod.styleTags.length === 1, `styleTags=${styleMod.styleTags.length}`)
   const tag = styleMod.styleTags[0]
-  check('样式表带 data-plugin 归属标记（宿主 claimStyles 的认领前置条件）',
+  check('兜底样式表带 data-plugin 归属标记（宿主 claimStyles 的认领前置条件）',
     tag && tag.getAttribute('data-plugin') === '@angelyeye/dsh-cost-tracker',
     tag ? String(tag.getAttribute('data-plugin')) : 'no tag')
   check('data-plugin 与 bundle 注册名逐字一致（否则仍会被 removeOwnedStyles 误删）',
     !!tag && tag.getAttribute('data-plugin') === styleMod.bundleId,
     `${tag && tag.getAttribute('data-plugin')} vs ${styleMod.bundleId}`)
-  check('data-plugin-css 仍保留（盘点/去重标识）',
+  check('data-plugin-css 仍保留（rc.5 盘点/去重标识）',
     !!tag && tag.getAttribute('data-plugin-css') === 'cost-tracker-plugin',
     tag ? String(tag.getAttribute('data-plugin-css')) : 'no tag')
-  check('样式正文非空且含关键规则',
+  check('兜底样式正文非空且含关键规则',
     !!tag && tag.textContent.includes('.cost-card-value') && tag.textContent.includes('.cost-wrap'),
     tag ? `len=${tag.textContent.length}` : 'no tag')
   // 归属必须在插入 document.head 之前就写好：模块系统在物化返回时才盘点，

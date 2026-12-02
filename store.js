@@ -359,11 +359,14 @@ export function collectByDay(details, rollups) {
 /**
  * 创建存储。details/rollups 为原地可变引用。
  * @param {string} filePath - 数据文件路径
- * @param {{detailDays?:number, maxDetails?:number}} [opts] - 测试可覆盖默认值
+ * @param {{detailDays?:number, maxDetails?:number, now?:() => number}} [opts] - 测试可覆盖默认值
  */
 export function createStore(filePath, opts) {
   const detailDays = (opts && opts.detailDays) || DETAIL_DAYS
   const maxDetails = (opts && opts.maxDetails) || MAX_DETAILS
+  // 保留裁剪使用的「当前时刻」。生产调用不传 opts.now，行为与 Date.now() 完全一致；
+  // 测试注入固定时钟后，180 天保留窗口不随真实日期漂移（DETAIL_DAYS 与 rollup 语义不变）。
+  const now = (opts && typeof opts.now === 'function') ? opts.now : Date.now
   const details = []
   const rollups = {}
   /** 单调递增的明细序号（云端增量同步用） */
@@ -418,7 +421,7 @@ export function createStore(filePath, opts) {
           }
         }
       }
-      applyRetention(details, rollups, Date.now(), detailDays, resetEpoch)
+      applyRetention(details, rollups, now(), detailDays, resetEpoch)
       trimDetails()
       // 旧文件：补配序号（内存生效，下次 persist 落盘）
       if (needsNumbering) assignSeq()
@@ -447,7 +450,7 @@ export function createStore(filePath, opts) {
     seq += 1
     r.seq = seq
     details.push(r)
-    applyRetention(details, rollups, Date.now(), detailDays)
+    applyRetention(details, rollups, now(), detailDays)
     trimDetails()
     return r
   }

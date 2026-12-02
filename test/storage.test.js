@@ -141,7 +141,7 @@ function tokensOf(r) { return r.tokens.input + r.tokens.output + r.tokens.cacheR
     const recent = rec(NOW - 1 * DAY, { cost: 0.9 })
     // 写 v1 格式（裸数组）
     writeFileSync(file, JSON.stringify([old1, old2, recent]), 'utf8')
-    const s1 = createStore(file)
+    const s1 = createStore(file, { now: () => NOW })
     s1.load()
     ok(s1.details.length === 1, `迁移: 明细剩 1 条（实际 ${s1.details.length}）`)
     ok(Object.keys(s1.rollups).length === 2, `迁移: 汇总 2 天（实际 ${Object.keys(s1.rollups).length}）`)
@@ -152,7 +152,7 @@ function tokensOf(r) { return r.tokens.input + r.tokens.output + r.tokens.cacheR
     const raw = JSON.parse(readFileSync(file, 'utf8'))
     ok(raw.v === 2 && Array.isArray(raw.details) && raw.rollups && typeof raw.rollups === 'object', '持久化: v2 格式')
     // 重新加载（模拟重启），不重复计数
-    const s2 = createStore(file)
+    const s2 = createStore(file, { now: () => NOW })
     s2.load()
     const t2 = collectTotals(s2.details, s2.rollups)
     approx(t2.realCost, t1.realCost, '往返: 重启后总量一致（不重复计数）')
@@ -160,7 +160,7 @@ function tokensOf(r) { return r.tokens.input + r.tokens.output + r.tokens.cacheR
     ok(Object.keys(s2.rollups).length === 2, '往返: 汇总天数一致')
     // 再持久化一次（幂等）
     s2.persist()
-    const s3 = createStore(file)
+    const s3 = createStore(file, { now: () => NOW })
     s3.load()
     const t3 = collectTotals(s3.details, s3.rollups)
     approx(t3.realCost, t1.realCost, '往返: 二次加载总量仍一致')
@@ -171,16 +171,47 @@ function tokensOf(r) { return r.tokens.input + r.tokens.output + r.tokens.cacheR
 
 // ---------- 7. add() 自动折叠 ----------
 {
-  const s = createStore(join(tmpdir(), 'dsh-ct-add-' + Date.now() + '.json'))
+  const s = createStore(join(tmpdir(), 'dsh-ct-add-' + Date.now() + '.json'), { now: () => NOW })
   s.add(rec(NOW - 300 * DAY, { cost: 0.5 }))
   s.add(rec(NOW - 1 * DAY, { cost: 0.6 }))
   ok(s.details.length === 1 && Object.keys(s.rollups).length === 1, 'add: 超窗记录自动进汇总')
   approx(collectTotals(s.details, s.rollups).realCost, 1.1, 'add: 总量正确')
 }
 
+// ---------- 7b. 生产默认时钟：不传 opts.now 时仍按真实 Date.now() 保留 ----------
+// 固定时钟只覆盖测试路径；这里用相对真实时间的记录再跑一遍迁移 + 落盘 + add，
+// 确保默认分支（opts.now 缺省 = Date.now）没有被注入参数改坏。
+{
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-ct-realclock-'))
+  const file = join(dir, 'records.json')
+  try {
+    const realNow = Date.now()
+    const old = rec(realNow - 400 * DAY, { cost: 0.7 })
+    const recent = rec(realNow - 1 * DAY, { cost: 0.9 })
+    writeFileSync(file, JSON.stringify([old, recent]), 'utf8')
+    const s = createStore(file) // 不传 now：生产默认路径
+    s.load()
+    ok(s.details.length === 1, `默认时钟: 窗口外折叠、窗口内保留（实际明细 ${s.details.length} 条）`)
+    ok(Object.keys(s.rollups).length === 1, `默认时钟: 生成 1 天汇总（实际 ${Object.keys(s.rollups).length} 天）`)
+    s.persist()
+    // 用同一真实时刻注入再读回：只验证落盘/读回，不依赖读取瞬间与写入瞬间的时钟差
+    const back = createStore(file, { now: () => realNow })
+    back.load()
+    ok(back.details.length === 1, `默认时钟: 落盘再读明细数一致（实际 ${back.details.length} 条）`)
+    ok(Object.keys(back.rollups).length === 1, `默认时钟: 落盘再读汇总天数一致（实际 ${Object.keys(back.rollups).length} 天）`)
+    const addStore = createStore(join(dir, 'add.json'), { now: () => realNow })
+    addStore.add(rec(realNow - 300 * DAY, { cost: 0.5 }))
+    addStore.add(rec(realNow - 1 * DAY, { cost: 0.6 }))
+    ok(addStore.details.length === 1 && Object.keys(addStore.rollups).length === 1,
+      `默认时钟: add 超窗记录自动进汇总（明细 ${addStore.details.length} / 汇总 ${Object.keys(addStore.rollups).length}）`)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
 // ---------- 8. clear() ----------
 {
-  const s = createStore(join(tmpdir(), 'dsh-ct-clr-' + Date.now() + '.json'))
+  const s = createStore(join(tmpdir(), 'dsh-ct-clr-' + Date.now() + '.json'), { now: () => NOW })
   s.add(rec(NOW - 300 * DAY))
   s.add(rec(NOW - 1 * DAY))
   const n = s.counts().calls
@@ -311,10 +342,10 @@ ok(MAX_DETAILS === 200000, '常量: MAX_DETAILS=200000')
     ok(r4.transient === false, '非占用类错误: 不标记为「被占用」')
 
     // 13.5 store.persist() 走同一路径：真实文件系统上正常落盘并可读回
-    const s = createStore(file)
+    const s = createStore(file, { now: () => NOW })
     s.add(rec(NOW - 1 * DAY, { cost: 1.25 }))
     ok(s.persist() === true, 'store.persist(): 正常环境下成功')
-    const back = createStore(file)
+    const back = createStore(file, { now: () => NOW })
     back.load()
     approx(collectTotals(back.details, back.rollups).realCost, 1.25, 'store.persist(): 落盘后可读回')
 

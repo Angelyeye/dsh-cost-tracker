@@ -46,7 +46,9 @@ The UI can vary with the DSH host and plugin version. These screenshots show the
 
 ## Quick start
 
-You need an existing `dsh web` setup. The package declares `dsh >= 0.1.0-rc.1`; if your host does not expose the plugin marketplace, use the manual installation method in the expandable section below.
+You need an existing `dsh web` setup. The package declares `dsh >= 0.1.0-rc.1 || >= 0.2.2-rc.5 || >= 0.2.3-alpha.3`; installation, loading, dashboard rendering and tool registration were verified on `0.2.2-rc.5` and `0.2.3-alpha.3`. `0.2.3-alpha.3` requires Node `^24.22.3 || >=26.13.1`. If your host does not expose the plugin marketplace, use the manual installation method in the expandable section below.
+
+> Upgrading from an older release? Read [`docs/UPGRADING-0.2.3.md`](./docs/UPGRADING-0.2.3.md) first: the navigation icon now uses the official `settings.section.icon` slot (no host-file patching); under `style`/`scriptandstyle` isolation, styles are installed through `meta().stylesheets`.
 
 ### 1. Install
 
@@ -234,7 +236,13 @@ npm install
 npm test
 ```
 
-The test suite covers storage, pricing, plans, cloud sync, import, configuration and client rendering.
+The test suite covers storage, pricing, plans, cloud sync, import, configuration and client rendering. `0.2.3-alpha.3` requires Node `^24.22.3 || >=26.13.1`; CI pins `24.22.3`, and Node 22 results do not represent the alpha.3 runtime.
+
+Optional alpha.3 Native/PTC composition smoke (requires a local alpha.3 install):
+
+```bash
+DSH_ALPHA3_ROOT=/path/to/dsh-install npm run verify:alpha3-tools
+```
 
 ## Related files
 
