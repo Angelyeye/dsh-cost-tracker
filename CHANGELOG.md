@@ -15,7 +15,7 @@
 - **导航图标**：改用官方 `settings.section.icon` 插槽（`id: cost-dashboard`，与 `settings.section` 一致），删除启动期改写宿主 `dsh-client-ui-settings-general/lib/client.js` 的 `ensureNavIconPatch()` 及其调用；不再创建 `.cost-tracker-bak`。 ｜ The navigation icon now uses the official slot; host-file patching is gone.
 - **依赖与 roster**：不直接依赖 `ui-slots` / `ui-primitives` / `ui-dockkit`；`slots` 不再声明为 Cordis 必需注入（必需注入缺失时 fiber 会一直 pending、`apply()` 不执行，warning 不可达），改为 `apply()` 内用分阶段 `ctx.inject(["slots"])` 等待服务：服务晚到仍自动挂载，始终缺席时 250ms 后输出一次含插件名 / `slots` / `@deepseek-ai/dsh-client-ui-slots` 的 warning，不抛未捕获异常。 ｜ `slots` is no longer a required Cordis injection; apply runs, waits for a late service, and warns once if it never arrives.
 - **settings / pi-ai**：只读 `settings.describe()` 的 `llm-pi-ai` 配置；用户 provider 与部署方追加的模型路由均可读取，不写回用户配置。 ｜ `llm-pi-ai` is read-only, including deployment-added routes.
-- **版本范围**：`package.json` 版本 `1.13.0`、`index.js` 的 `PLUGIN_VERSION` 同步；`engines.dsh` 改为 `>=0.1.0-rc.1 || >=0.2.2-rc.5 || >=0.2.3-alpha.3`；移除过期的 `dsh.client.inject: ["@deepseek-ai/dsh-client-runtime"]`（bundle 实际只 `require("react")`）；CI 固定 Node `24.22.3`。 ｜ Version/engines/CI were updated, and a stale client inject entry was removed.
+- **版本范围**：`package.json` 版本 `1.13.0`、`index.js` 的 `PLUGIN_VERSION` 同步；`engines.dsh` 改为 `>=0.1.0-rc.1 || >=0.2.2-rc.5 || >=0.2.3-alpha.3`；移除过期的 `dsh.client.inject: ["@deepseek-ai/dsh-client-runtime"]`（bundle 实际只 `require("react")`）；CI 工作流仍使用 Node 24.x。 ｜ Version/engines were updated, a stale client inject entry was removed, and CI keeps Node 24.x.
 
 <!-- release: 问题修复 -->
 ### 二、修复客户端注册名护栏的批量加载误报 @Angelyeye

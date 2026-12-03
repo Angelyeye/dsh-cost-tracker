@@ -236,7 +236,7 @@ npm install
 npm test
 ```
 
-The test suite covers storage, pricing, plans, cloud sync, import, configuration and client rendering. `0.2.3-alpha.3` requires Node `^24.22.3 || >=26.13.1`; CI pins `24.22.3`, and Node 22 results do not represent the alpha.3 runtime.
+The test suite covers storage, pricing, plans, cloud sync, import, configuration and client rendering. `0.2.3-alpha.3` requires Node `^24.22.3 || >=26.13.1`; CI uses Node 24.x, and Node 22 results do not represent the alpha.3 runtime.
 
 Optional alpha.3 Native/PTC composition smoke (requires a local alpha.3 install):
 

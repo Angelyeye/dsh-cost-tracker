@@ -16,7 +16,7 @@
 | 更老宿主（`>=0.1.0-rc.1`） | 保留 legacy 兜底，**未逐版本验证**；不承诺 UI 细节 |
 | 7 个 Agent 工具的注册 / Native / PTC 组合层 | **已验证**（`NativeToolRegistry` + `PtcToolRegistry`） |
 | 真实模型直调 / `run_code` 嵌套执行 | **未验证**（受 B1：无 mock/replay LLM 或测试凭据） |
-| Node 要求 | alpha.3 `engines.node` 为 `^24.22.3 \|\| >=26.13.1`；CI 固定 `24.22.3` |
+| Node 要求 | alpha.3 `engines.node` 为 `^24.22.3 \|\| >=26.13.1`；CI 使用 Node 24.x |
 
 `package.json` 的 `engines.dsh`：
 
@@ -87,7 +87,7 @@ DSH 的兼容性检查使用 `semver.satisfies(runtime, range, { includePrerelea
 | 11 | pi-ai 部署方可追加模型路由 | 部分 | 插件只读 `settings.describe()` 的 `llm-pi-ai`，不写用户配置 | `settings-compat.test.js` 新增用户 provider + 部署追加路由形状 |
 | 12 | 插件可向自动化任务提交观测数据 | 否 | 未使用 | 静态审计 |
 | 13 | 实验性执行环境（本地/SSH） | 否 | 未使用 | 静态审计 |
-| 14 | Node.js `24.22.3` / `26.13.1` | 是（开发/CI） | CI 固定 `24.22.3`；README 写明；所有验证记录 Node 版本 | `node --version` = `v24.22.3`；`npm test` exit 0 |
+| 14 | Node.js `24.22.3` / `26.13.1` | 是（开发/CI） | CI 使用 Node 24.x；README 写明；所有验证记录 Node 版本 | `node --version` = `v24.22.3`；`npm test` exit 0 |
 
 ---
 
