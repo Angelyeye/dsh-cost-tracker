@@ -46,7 +46,9 @@
 
 ## 快速开始
 
-前提是已经在使用 `dsh web`。插件声明的宿主兼容范围为 `dsh >= 0.1.0-rc.1`；如果当前宿主没有插件市场入口，可以使用折叠区中的手动安装方式。
+前提是已经在使用 `dsh web`。插件声明的宿主兼容范围为 `dsh >= 0.1.0-rc.1 || >= 0.2.2-rc.5 || >= 0.2.3-alpha.3`；已在 `0.2.2-rc.5` 与 `0.2.3-alpha.3` 上实测安装、加载、看板与工具注册。`0.2.3-alpha.3` 要求 Node `^24.22.3 || >=26.13.1`。如果当前宿主没有插件市场入口，可以使用折叠区中的手动安装方式。
+
+> 从旧版升级请先看 [`docs/UPGRADING-0.2.3.md`](./docs/UPGRADING-0.2.3.md)：导航图标改走官方 `settings.section.icon` 插槽（不再改写宿主文件）；`style`/`scriptandstyle` 隔离下样式由 `meta().stylesheets` 安装。
 
 ### 1. 安装
 
@@ -234,7 +236,14 @@ npm install
 npm test
 ```
 
-测试覆盖存储、计价、订阅、云同步、导入、配置和客户端渲染等模块。
+测试覆盖存储、计价、订阅、云同步、导入、配置和客户端渲染等模块。`0.2.3-alpha.3` 的 Node 要求为 `^24.22.3 || >=26.13.1`，CI 使用 Node 24.x；Node 22 的结果不能代表 alpha.3 的运行环境。
+
+可选的 alpha.3 Native/PTC 组合 smoke（需要本机已安装 alpha.3）：
+
+```bash
+DSH_ALPHA3_ROOT=/path/to/dsh-install npm run verify:alpha3-tools
+DSH_ALPHA3_ROOT=/path/to/dsh-install npm run verify:alpha3-client
+```
 
 ## 相关文件
 

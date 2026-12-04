@@ -64,11 +64,18 @@ function runBundle(declaredId, { pendingQueue = null } = {}) {
   const loadCache = new Map([['@deepseek-ai/dsh-client-runtime', {}]])
   const errors = []
   const registrations = []
+  let captured = null
   const queued = pendingQueue === null ? null : [...pendingQueue]
 
   const originalLoad = (registration) => {
+    captured = registration
     if (!registration || typeof registration.id !== 'string') {
       throw new Error('client-modules: __ModuleLoader__.load requires { id, factory }')
+    }
+    // queue 模式：load 只入队，等模块系统 create() 时逐条重放（alpha.3/rc.5 boot 的真实行为）
+    if (queued !== null) {
+      queued.push(registration)
+      return
     }
     const id = stripClientSuffix(registration.id)
     if (loadCache.has(id) || factories.has(id)) {
@@ -78,8 +85,9 @@ function runBundle(declaredId, { pendingQueue = null } = {}) {
     factories.set(id, registration.factory)
   }
 
-  const loader = { load: originalLoad, factories, loadCache }
-  if (queued !== null) loader.pendingQueue = queued
+  const loader = queued !== null
+    ? { mode: 'queue', load: originalLoad, pendingQueue: queued }
+    : { load: originalLoad, factories, loadCache }
 
   const win = { __ModuleLoader__: loader }
   const sandbox = {
@@ -96,7 +104,7 @@ function runBundle(declaredId, { pendingQueue = null } = {}) {
   sandbox.globalThis = sandbox
   runInContext(source, createContext(sandbox), { filename: 'client.js' })
 
-  return { factories, registrations, errors, loader }
+  return { factories, registrations, errors, loader, registration: captured }
 }
 
 console.log(`client.js 注册名冒烟测试`)
@@ -106,7 +114,7 @@ console.log('')
 // ---- 1. 核心断言：注册名必须等于包名（加载器的硬要求） ----
 console.log('[1] 注册名与包名一致')
 {
-  const { factories, registrations } = runBundle(pkg.name)
+  const { factories, registrations, errors } = runBundle(pkg.name)
   check(
     `加载后 factories 中存在 "${pkg.name}"`,
     factories.has(pkg.name),
@@ -117,7 +125,7 @@ console.log('[1] 注册名与包名一致')
     registrations.length === 1 && registrations[0] === pkg.name,
     `registered=${JSON.stringify(registrations)} expected=${pkg.name}`,
   )
-  check('未产生任何 console.error', true)
+  check('未产生任何 console.error', errors.length === 0, `errors=${JSON.stringify(errors)}`)
 }
 
 // ---- 2. 确认工厂是可用的函数（没有注册空壳） ----
@@ -158,10 +166,14 @@ console.log('\n[3b] data-plugin 归属标记与注册 id 同源')
   const m = /var DSH_BUNDLE_ID = "([^"]*)"/.exec(source)
   check('存在模块 id 单一事实源 DSH_BUNDLE_ID', !!m, '未找到 var DSH_BUNDLE_ID = "..."')
   check(`DSH_BUNDLE_ID 等于包名（${pkg.name}）`, !!m && m[1] === pkg.name, m ? m[1] : 'missing')
-  check('注册调用复用 DSH_BUNDLE_ID（不再手写第二份字面量）',
-    /__ModuleLoader__\.load\(\{\s*\n\s*id: DSH_BUNDLE_ID,/.test(source))
+  check('注册对象复用 DSH_BUNDLE_ID（不再手写第二份字面量）',
+    /var DSH_REGISTRATION = \{\s*\n\s*id: DSH_BUNDLE_ID,/.test(source))
+  check('load() 只接收注册对象（不再内联注册字面量）',
+    /window\.__ModuleLoader__\.load\(DSH_REGISTRATION\)/.test(source))
   check('样式表 data-plugin 复用 DSH_BUNDLE_ID',
     /setAttribute\("data-plugin", DSH_BUNDLE_ID\)/.test(source))
+  check('注册对象带 meta().stylesheets（alpha.3 由 renderer 安装样式）',
+    /meta: function \(\)/.test(source) && /stylesheets\[/.test(source) && /DSH_STYLESHEET_PATH/.test(source))
   const g = /var _DSH_BUNDLE_ID = "([^"]*)"/.exec(source)
   check('护栏的独立期望值同样等于包名',
     !!g && g[1] === pkg.name, g ? g[1] : 'missing')
@@ -179,14 +191,10 @@ console.log('\n[4] 反向验证：注册名不等于包名时必须报警')
     const loadCache = new Map()
     const factoriesKeys = []
     const errors = []
+    const originalLoad = (reg) => { factoriesKeys.push(stripClientSuffix(reg.id)); factories.set(stripClientSuffix(reg.id), reg.factory) }
+    const loader = { load: originalLoad, factories, loadCache }
     const sandbox = {
-      window: {
-        __ModuleLoader__: {
-          load: (reg) => { factoriesKeys.push(stripClientSuffix(reg.id)); factories.set(stripClientSuffix(reg.id), reg.factory) },
-          factories,
-          loadCache,
-        },
-      },
+      window: { __ModuleLoader__: loader },
       console: { log: () => {}, warn: () => {}, error: (...a) => errors.push(a.map(String).join(' ')) },
       document: { currentScript: { src: `/plugins/??${pkg.name}/client.js&rev=test` } },
       location: { search: `?${pkg.name}/client.js&rev=test` },
@@ -202,6 +210,7 @@ console.log('\n[4] 反向验证：注册名不等于包名时必须报警')
       '报错信息里点明了期望的包名',
       errors.some((e) => e.includes(pkg.name)),
     )
+    check('故障注入下也不包装全局 loader.load', loader.load === originalLoad)
   }
 }
 
@@ -212,13 +221,10 @@ console.log('\n[5] pending queue 模式（loader 尚未就绪）')
   const patched = corruptBundleId(source, bare)
   const errors = []
   const queue = []
+  const originalLoad = (reg) => { queue.push(reg) }
+  const loader = { load: originalLoad, pendingQueue: queue }
   const sandbox = {
-    window: {
-      __ModuleLoader__: {
-        load: (reg) => { queue.push(reg) },
-        pendingQueue: queue,
-      },
-    },
+    window: { __ModuleLoader__: loader },
     console: { log: () => {}, warn: () => {}, error: (...a) => errors.push(a.map(String).join(' ')) },
     document: { currentScript: null },
     location: { search: '' },
@@ -227,6 +233,7 @@ console.log('\n[5] pending queue 模式（loader 尚未就绪）')
   runInContext(patched, createContext(sandbox), { filename: 'client.js（错样本/queue）' })
   check('入队后仍报出注册名不一致', errors.some((e) => e.includes('注册名与包名不一致')), `errors=${JSON.stringify(errors)}`)
   check('未破坏原有的入队行为', queue.length === 1 && typeof queue[0].factory === 'function')
+  check('queue 模式下也不包装全局 loader.load', loader.load === originalLoad)
 }
 
 // ---------- [6] 配置入口的两种外壳：兼容卡片必须保留，齿轮页必须存在 ----------
@@ -272,6 +279,175 @@ console.log('[7] 版本号一致性（package.json = index.js PLUGIN_VERSION）'
   check('index.js 中存在 PLUGIN_VERSION 常量', !!m)
   check(`PLUGIN_VERSION 等于 package.json 版本（${pkg.version}）`, !!m && m[1] === pkg.version,
     m ? `index.js=${m[1]} / package.json=${pkg.version}` : '未找到常量')
+}
+
+
+// ---------- [8] alpha.3 boot queue：批量加载其他 bundle 不得误报 ----------
+// 事故现场：alpha.3 启动时 loader 是 queue 形态，同一组合里还有几十个插件。
+// 旧护栏包装全局 load 后，把每个其他 bundle 的注册都报成「本插件注册名错误」
+// （alpha.3 实测 74 条）。这里固化最小复现：本 bundle 前后都插入别的插件，断言 0 条错误。
+console.log('\n[8] alpha.3 boot queue：批量加载其他 bundle 不误报')
+{
+  const queue = []
+  const loadCalls = []
+  const errors = []
+  const originalLoad = (reg) => { loadCalls.push(reg && reg.id); queue.push(reg) }
+  const loader = { mode: 'queue', load: originalLoad, pendingQueue: queue }
+  const run = () => {
+    const sandbox = {
+      window: { __ModuleLoader__: loader },
+      console: { log: () => {}, warn: () => {}, error: (...a) => errors.push(a.map(String).join(' ')) },
+      document: { currentScript: { src: `/plugins/??${pkg.name}/client.js&rev=test` } },
+      location: { search: `?${pkg.name}/client.js&rev=test` },
+    }
+    sandbox.globalThis = sandbox
+    runInContext(source, createContext(sandbox), { filename: 'client.js（alpha.3 queue）' })
+  }
+
+  // boot 前先有一个其他插件入队；本 bundle 执行；之后再注册第三个
+  loader.load({ id: '@other/plugin-a', factory: () => ({}) })
+  run()
+  loader.load({ id: '@third/plugin-b', factory: () => ({}) })
+
+  check('其他 bundle 的注册不产生本插件 console.error', errors.length === 0, JSON.stringify(errors))
+  check('绝不包装/覆盖全局 loader.load（引用保持不变）', loader.load === originalLoad)
+  check('本插件注册进入 pendingQueue（未被吞掉）',
+    queue.length === 3 && queue[1] && queue[1].id === pkg.name,
+    JSON.stringify(queue.map((r) => r && r.id)))
+  check('本插件注册对象带 factory 与 meta', !!queue[1] && typeof queue[1].factory === 'function' && typeof queue[1].meta === 'function')
+
+  // 模拟模块系统 create()：mode=queue -> live，重放 pendingQueue 到 factories
+  const factories = new Map()
+  for (const reg of queue.splice(0)) factories.set(stripClientSuffix(reg.id), reg.factory)
+  loader.mode = 'live'
+  loader.load = (reg) => factories.set(stripClientSuffix(reg.id), reg.factory)
+  check('create() 重放后 factories 含本插件', factories.has(pkg.name), JSON.stringify([...factories.keys()]))
+  check('重放后其他插件也在（互不影响）', factories.has('@other/plugin-a') && factories.has('@third/plugin-b'))
+}
+
+// ---------- [9] alpha.3 live 模式：factories 预置其他插件 ----------
+console.log('\n[9] live 模式：factories 已有其他插件时不误报')
+{
+  const factories = new Map([['@other/plugin-a', () => ({})]])
+  const errors = []
+  const loader = {
+    load: (reg) => factories.set(stripClientSuffix(reg.id), reg.factory),
+    factories,
+  }
+  const sandbox = {
+    window: { __ModuleLoader__: loader },
+    console: { log: () => {}, warn: () => {}, error: (...a) => errors.push(a.map(String).join(' ')) },
+    document: { currentScript: null },
+    location: { search: '' },
+  }
+  sandbox.globalThis = sandbox
+  runInContext(source, createContext(sandbox), { filename: 'client.js（alpha.3 live）' })
+  check('live 模式 0 条本插件错误', errors.length === 0, JSON.stringify(errors))
+  check('本插件 id 写入 factories', factories.has(pkg.name))
+}
+
+// ---------- [9b] alpha.3 live 形态：mode=live 但 pendingQueue 残留 ----------
+// ClientModuleSystem 在 boot 后只把 mode 改成 live 并 splice pendingQueue，
+// 数组本身仍然存在。护栏必须按 mode 判断，不能被残留的 pendingQueue 误判成 queue 模式。
+console.log('\n[9b] live 模式（pendingQueue 残留）仍能发现宿主静默丢弃注册')
+{
+  const factories = new Map([['@other/plugin-a', () => ({})]])
+  const queue = []
+  const errors = []
+  const loader = {
+    mode: 'live',
+    pendingQueue: queue,
+    // 模拟宿主没有把本次注册写入 factories（静默丢弃）。
+    load: (reg) => queue.push(reg),
+    factories,
+  }
+  const sandbox = {
+    window: { __ModuleLoader__: loader },
+    console: { log: () => {}, warn: () => {}, error: (...a) => errors.push(a.map(String).join(' ')) },
+    document: { currentScript: null },
+    location: { search: '' },
+  }
+  sandbox.globalThis = sandbox
+  runInContext(source, createContext(sandbox), { filename: 'client.js（alpha.3 live/pendingQueue 残留）' })
+  check('live 模式静默丢弃注册时明确报错',
+    errors.some((e) => e.includes('注册名与包名不一致')), `errors=${JSON.stringify(errors)}`)
+  check('报错点明期望的包名', errors.some((e) => e.includes(pkg.name)))
+}
+
+// ---------- [9c] 同上但注册正常写入 factories：不得误报 ----------
+console.log('\n[9c] live 模式（pendingQueue 残留）+ 正常注册不误报')
+{
+  const factories = new Map([['@other/plugin-a', () => ({})]])
+  const queue = []
+  const errors = []
+  const loader = {
+    mode: 'live',
+    pendingQueue: queue,
+    load: (reg) => factories.set(stripClientSuffix(reg.id), reg.factory),
+    factories,
+  }
+  const sandbox = {
+    window: { __ModuleLoader__: loader },
+    console: { log: () => {}, warn: () => {}, error: (...a) => errors.push(a.map(String).join(' ')) },
+    document: { currentScript: null },
+    location: { search: '' },
+  }
+  sandbox.globalThis = sandbox
+  runInContext(source, createContext(sandbox), { filename: 'client.js（alpha.3 live 正常）' })
+  check('live 模式正常注册 0 条本插件错误', errors.length === 0, JSON.stringify(errors))
+  check('本插件 id 写入 factories', factories.has(pkg.name))
+}
+
+// ---------- [10] 无 factories + 空 pendingQueue：不得包装 load / 不得误报 ----------
+console.log('\n[10] 空 queue、无 factories：不包装 load')
+{
+  const queue = []
+  const errors = []
+  const originalLoad = (reg) => queue.push(reg)
+  const loader = { load: originalLoad, pendingQueue: queue }
+  const sandbox = {
+    window: { __ModuleLoader__: loader },
+    console: { log: () => {}, warn: () => {}, error: (...a) => errors.push(a.map(String).join(' ')) },
+    document: { currentScript: null },
+    location: { search: '' },
+  }
+  sandbox.globalThis = sandbox
+  runInContext(source, createContext(sandbox), { filename: 'client.js（空 queue）' })
+  check('空 queue 场景 0 条错误', errors.length === 0, JSON.stringify(errors))
+  check('loader.load 未被包装', loader.load === originalLoad)
+  check('本插件仍完成入队', queue.length === 1 && queue[0].id === pkg.name)
+}
+
+// ---------- [11] meta().stylesheets：alpha.3 样式注册契约 ----------
+console.log('\n[11] meta().stylesheets 样式注册契约')
+{
+  const { registration } = runBundle(pkg.name)
+  check('注册对象存在', !!registration && registration.id === pkg.name)
+  const mod = registration.factory(() => ({
+    createElement: () => null, useState: (v) => [v, () => {}], useEffect: () => {}, useRef: () => ({ current: null }),
+  }))
+  check('不以 slots 作为 Cordis 必需注入（否则必需服务缺席时 apply 永不执行）',
+    Array.isArray(mod.inject) && mod.inject.length === 0,
+    JSON.stringify(mod.inject))
+  check('apply 用分阶段 ctx.inject(["slots"]) 等待服务并保留缺服务告警',
+    /ctx\.inject\(\["slots"\]/.test(source) && /slots 服务缺失/.test(source))
+  check('meta 是函数', !!registration && typeof registration.meta === 'function')
+  let meta = null
+  try { meta = registration.meta() } catch (e) { meta = { error: String(e && e.message ? e.message : e) } }
+  const sheets = (meta && meta.stylesheets) || {}
+  const paths = Object.keys(sheets)
+  check('返回恰好一张样式表', paths.length === 1, JSON.stringify(paths))
+  check('样式表路径稳定（src/client/cost-tracker.css）', paths[0] === 'src/client/cost-tracker.css', paths[0])
+  const text = paths[0] && sheets[paths[0]] && typeof sheets[paths[0]].text === 'function'
+    ? sheets[paths[0]].text({ asset: (ref) => ref })
+    : ''
+  check('样式文本含关键规则（.cost-wrap / .cost-card-value）',
+    typeof text === 'string' && text.includes('.cost-wrap') && text.includes('.cost-card-value'),
+    `len=${typeof text === 'string' ? text.length : typeof text}`)
+  check('样式文本不含顶层 @import / @namespace（@scope 要求）',
+    typeof text === 'string' && !/^\s*@(import|namespace)\b/m.test(text))
+  check('源码不再包装 loader.load（防止误报回归）',
+    !/loader\.load\s*=\s*function/.test(source) && !/queuedLoad/.test(source))
 }
 
 console.log('')

@@ -2,6 +2,60 @@
 
 本文件用中文记录 dsh-cost-tracker 的版本变更。
 
+## v1.13.0(2026-12-02)
+
+<!-- release: 兼容性 -->
+### 一、适配 DSH 0.2.3-alpha.3 @Angelyeye
+
+插件从 `0.2.2-rc.5` 适配到 `dsh-v0.2.3-alpha.3`：安装、加载、启用、看板、侧边栏、导航图标、HTTP API 在 alpha.3 上实测通过，同时保留 rc.5 回归。 ｜ The plugin is adapted to dsh-v0.2.3-alpha.3 while keeping the rc.5 regression path.
+
+- **工具注册**：7 个工具继续走 `ctx.tools.register(ToolDefinition)`（alpha.3 仍受支持），未引入已移除的 `setExecutor` / `ToolExecutor` / `register(tool, { when })` / `createRunCodeTool`；新增 Native/PTC 组合 smoke（`npm run verify:alpha3-tools`）。 ｜ Tool registration stays on `ctx.tools.register`; a Native/PTC composition smoke was added.
+- **前端 React 19**：客户端只使用 `createElement` / `useState` / `useEffect` / `useRef`，无 React 19 已移除 API；真实 alpha.3 浏览器验证看板、侧边栏、图标渲染，无 React 错误。 ｜ No removed React APIs are used; the real alpha.3 client was exercised in a browser.
+- **样式与隔离**：样式表改由 bundle 的 `meta().stylesheets` 注册（`src/client/cost-tracker.css`），alpha.3 renderer 安装为 `style[data-plugin][data-path]`，`style` / `scriptandstyle` 下自动包 `@scope`；`0.2.2-rc.5` 的 renderer 不识别 `meta`，保留条件触发的旧 `<style data-plugin-css>` 兜底。 ｜ Styles are registered through `meta().stylesheets` on alpha.3 with an rc.5-only fallback tag.
+- **导航图标**：改用官方 `settings.section.icon` 插槽（`id: cost-dashboard`，与 `settings.section` 一致），删除启动期改写宿主 `dsh-client-ui-settings-general/lib/client.js` 的 `ensureNavIconPatch()` 及其调用；不再创建 `.cost-tracker-bak`。 ｜ The navigation icon now uses the official slot; host-file patching is gone.
+- **依赖与 roster**：不直接依赖 `ui-slots` / `ui-primitives` / `ui-dockkit`；`slots` 不再声明为 Cordis 必需注入（必需注入缺失时 fiber 会一直 pending、`apply()` 不执行，warning 不可达），改为 `apply()` 内用分阶段 `ctx.inject(["slots"])` 等待服务：服务晚到仍自动挂载，始终缺席时 250ms 后输出一次含插件名 / `slots` / `@deepseek-ai/dsh-client-ui-slots` 的 warning，不抛未捕获异常。 ｜ `slots` is no longer a required Cordis injection; apply runs, waits for a late service, and warns once if it never arrives.
+- **settings / pi-ai**：只读 `settings.describe()` 的 `llm-pi-ai` 配置；用户 provider 与部署方追加的模型路由均可读取，不写回用户配置。 ｜ `llm-pi-ai` is read-only, including deployment-added routes.
+- **版本范围**：`package.json` 版本 `1.13.0`、`index.js` 的 `PLUGIN_VERSION` 同步；`engines.dsh` 改为 `>=0.1.0-rc.1 || >=0.2.2-rc.5 || >=0.2.3-alpha.3`；移除过期的 `dsh.client.inject: ["@deepseek-ai/dsh-client-runtime"]`（bundle 实际只 `require("react")`）；CI 工作流仍使用 Node 24.x。 ｜ Version/engines were updated, a stale client inject entry was removed, and CI keeps Node 24.x.
+
+<!-- release: 问题修复 -->
+### 二、修复客户端注册名护栏的批量加载误报 @Angelyeye
+
+- **根因**：`client.js` 末尾的护栏在 alpha.3 的 boot queue 形态下包装了全局 `__ModuleLoader__.load`，对同一组合内**每个**其他 bundle 的注册都按本插件包名校验。alpha.3 默认 Web profile 实测 **74 条**、rc.5 **67 条** `client bundle 注册名与包名不一致，插件将无法加载。`，全部指向其他插件的 bundle id。 ｜ The guard wrapped the global loader hook and mis-attributed every other bundle's registration to this plugin.
+- **影响**：控制台噪声会让用户/维护者误判插件加载失败；不影响实际加载，但让「加载正常、无异常」的验收无法通过。 ｜ Console noise only, but it makes the loading acceptance criterion fail.
+- **修复**：注册对象提升为 `DSH_REGISTRATION`，护栏只校验它的 `id` 与独立期望值 `_DSH_BUNDLE_ID`；queue 模式只信任 `pendingQueue`，不包装 `loader.load`。v1.7.0 类「注册名漏 scope」事故仍会报一次。 ｜ The guard now checks only this plugin's registration object and never wraps `loader.load`; the v1.7.0 regression still reports.
+- **验证**：`node test/client-registration.test.js` 覆盖 queue + 多 bundle、live、空 queue、故障注入四种形态，均为 0 条本插件误报；alpha.3/rc.5 真实浏览器控制台本插件 error 为 0。 ｜ New loader-shape tests and both real hosts report zero plugin errors.
+
+<!-- release: 问题修复 -->
+### 三、修复 storage 测试的时间漂移 @Angelyeye
+
+- **根因**：`test/storage.test.js` 固定 `NOW = 1780000000000`（2026-05-28），而 `createStore.load()/add()` 用真实 `Date.now()` 做 180 天保留裁剪；基线运行时已超过窗口，5 个用例被折叠进 rollups。 ｜ The test's fixed clock drifted outside the real 180-day retention window.
+- **影响**：基线 `npm test` 在 Node 22/24 上均 `81 passed, 5 failed`，无法作为发布门禁。 ｜ The baseline suite was red on both Node versions.
+- **修复**：`createStore(filePath, opts)` 新增可选 `opts.now`（仅保留裁剪使用），生产默认仍为 `Date.now`；确定性用例注入固定时钟，并新增「不传 `opts.now`」的生产默认路径用例。`DETAIL_DAYS=180`、rollup 语义与数据格式不变。 ｜ `createStore` accepts an optional test clock; retention semantics are unchanged.
+- **验证**：`node test/storage.test.js` → `91 passed, 0 failed`。 ｜ 91 passed, 0 failed.
+
+<!-- release: 测试 -->
+### 四、测试门禁与覆盖 @Angelyeye
+
+- `npm test` 纳入此前遗漏的 `test/fast-tier.test.js`、`test/token-format.test.js`，并新增 `test/tool-registry.test.js`；当前串联 **26** 个测试文件、**862** 条 PASS（Node `24.22.3`，exit 0）。 ｜ Two previously omitted suites and a new tool-contract suite are now part of `npm test`; 26 files / 862 PASS.
+- `client-registration.test.js` 新增 alpha.3 loader 四形态、live 模式下 `pendingQueue` 残留的护栏形态、`meta().stylesheets` 与空 `inject` 契约；`client-render.test.js` 新增 meta/rc.5 双路径、`settings.section.icon`、缺 slots warning、slots 晚到挂载断言；`tool-registry.test.js` 对全部 7 个工具各执行一次并检查 `output.render`；`settings-compat.test.js` 新增 alpha.3 pi-ai 形状。 ｜ New assertions cover the alpha.3 loader (including retained pendingQueue in live mode), style metadata, icon slot, late/missing slots, all seven tool executes and pi-ai settings.
+- 真实宿主验证：alpha.3（默认 / `style` / `scriptandstyle`）与 rc.5 均验证看板、侧边栏、图标、HTTP API 200 与本插件 0 console error；alpha.3 启动前后宿主设置外壳 SHA-256 与 mtime 不变。 ｜ Both hosts were exercised in a browser, including isolation modes.
+- 新增 `scripts/verify-alpha3-tools.mjs`（`npm run verify:alpha3-tools`）：在 alpha.3 上验证 7 个 Native 工具与 7 个 PTC bindings；新增 `scripts/verify-alpha3-client-lifecycle.mjs`（`npm run verify:alpha3-client`）：用 alpha.3 真实 Cordis 验证必需注入反例、缺 slots warning 可达、slots 先到/晚到均挂载。 ｜ New optional smokes verify Native/PTC composition and the real Cordis client lifecycle on alpha.3.
+
+<!-- release: 文档更新 -->
+### 五、升级说明与已知不兼容项 @Angelyeye
+
+- 新增 [`docs/UPGRADING-0.2.3.md`](./docs/UPGRADING-0.2.3.md)：14 项 release notes 适用性矩阵、升级/回滚步骤、数据兼容、真实验证命令与结果。 ｜ New upgrade guide with the 14-item matrix and real verification results.
+- 改写 [`docs/icon-patch.md`](./docs/icon-patch.md)：说明官方 `settings.section.icon` 插槽与旧补丁清理方式。 ｜ The icon document now describes the official slot and how to clean old patches.
+- README 中英文更新兼容范围、Node 要求与升级提示。 ｜ Both READMEs document the compatibility range, Node requirement and upgrade note.
+
+<!-- release: 已知问题 -->
+### 六、已知限制 @Angelyeye
+
+- `style` / `scriptandstyle` 隔离下，`[data-slot="sidebar.footer.action"]` 宿主布局规则不生效；`script` 隔离下跨 realm 的 `window` 事件不互通。 ｜ Host-level sidebar layout selectors and cross-realm window events do not apply under isolation.
+- 依赖旧 `style[data-plugin-css="cost-tracker-plugin"]` 的外部脚本/主题在 alpha.3 上需改用 `data-path`。 ｜ External selectors targeting the old style tag must switch to `data-path` on alpha.3.
+- 真实 Native 模型直调与 PTC `run_code` 嵌套执行未验证（缺少 mock/replay 或测试凭据）。 ｜ Real model tool execution remains unverified without B1.
+- 输入区胶囊未在真实会话中渲染验证（只由 `client-render.test.js` 组件测试覆盖）；`0.2.3+` 但未实装 `meta().stylesheets` 的自建 shell 可能丢样式（能力门只看 release 版本）。 ｜ The composer pill is component-tested only, and a 0.2.3+ custom shell without the meta renderer may lose styles.
+
 ## v1.12.0(2026-11-18)
 
 <!-- release: 新增功能 -->

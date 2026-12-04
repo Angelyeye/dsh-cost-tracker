@@ -211,7 +211,8 @@ console.log('[5] 安装辅助面：注册名与注册方式不受影响')
   // 而不是断言调用点又写了一遍字面量（那样恰恰是我们要消灭的漂移源）。
   check('bundle 注册 id 仍是 scoped 包名（单一事实源 DSH_BUNDLE_ID）',
     /var DSH_BUNDLE_ID = "@angelyeye\/dsh-cost-tracker"/.test(client)
-      && /__ModuleLoader__\.load\(\{\s*\n\s*id: DSH_BUNDLE_ID,/.test(client)
+      && /var DSH_REGISTRATION = \{\s*\n\s*id: DSH_BUNDLE_ID,/.test(client)
+      && /__ModuleLoader__\.load\(DSH_REGISTRATION\)/.test(client)
       && /setAttribute\("data-plugin", DSH_BUNDLE_ID\)/.test(client))
   check('四个插槽仍在 apply 里无条件注册（含旧宿主兼容的插件配置卡片）',
     ['settings.section', 'conversation.composer.dock', 'sidebar.footer.action'].every((s) => client.includes(`slots.inject("${s}"`))

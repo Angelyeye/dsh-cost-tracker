@@ -8,10 +8,12 @@
 // ============================================================
 /**
  * 单一事实源：本 bundle 的模块 id（= package.json 的 name）。
- * 两处消费它：
- *   1. `__ModuleLoader__.load({ id })` —— 加载器按模块图里的 row.id 取 bundle，
- *      注册名必须逐字一致（见文件末尾的注册名护栏）。
- *   2. 运行时注入的 <style> 上的 `data-plugin` 归属标记（见 applyStyles）。
+ * 三处消费它：
+ *   1. `DSH_REGISTRATION.id` / `__ModuleLoader__.load(DSH_REGISTRATION)` ——
+ *      加载器按模块图里的 row.id 取 bundle，注册名必须逐字一致（见文件末尾护栏）。
+ *   2. alpha.3 的 `meta().stylesheets` 由 renderer 安装成
+ *      `style[data-plugin="<包名>"][data-path]`（见 DSH_STYLESHEET_PATH）。
+ *   3. rc.5 兜底注入的 <style> 上的 `data-plugin` 归属标记（见 applyStyles）。
  *      DSH 0.2 的客户端模块系统（@deepseek-ai/dsh-client-modules）用
  *      `claimStyles(ownerId)` 认领样式：「已带 data-plugin 的按标注归属，
  *      没带的一律算到当前正在物化的那个插件头上（HMR 记账）」，随后
@@ -23,98 +25,12 @@
  * 注：文件末尾的注册名护栏另有一份**刻意独立**的字面量副本，见那里的说明。
  */
 var DSH_BUNDLE_ID = "@angelyeye/dsh-cost-tracker";
-/** 本插件样式表的稳定标识（data-plugin-css 值，用于去重与盘点）。 */
+/** rc.5 及更老宿主手工注入时的 data-plugin-css 标识（去重与盘点）。 */
 var DSH_STYLE_TAG_ID = "cost-tracker-plugin";
-
-window.__ModuleLoader__.load({
-	id: DSH_BUNDLE_ID,
-	factory: (require) => {
-		var module = { exports: {} };
-		var exports = module.exports;
-		Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
-		const React = require("react");
-
-		// ---------- api helper (replaces host.call) ----------
-		function apiCall(method, args) {
-			return fetch("/api/cost-tracker/" + method, {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify(args || {}),
-			}).then((r) => r.json());
-		}
-
-		const e = React.createElement;
-		const useState = React.useState;
-		const useEffect = React.useEffect;
-		const useRef = React.useRef;
-
-		const BLUE = "var(--dsw-alias-state-business-primary, #4176e6)";
-		const AMBER = "var(--dsw-alias-state-warn-primary, #d97706)";
-		const GREEN = "var(--dsw-alias-state-success-primary, #16a34a)";
-		const RED = "var(--dsw-alias-state-error-primary, #dc2626)";
-		const GRAY = "var(--dsw-alias-label-tertiary, #9ca3af)";
-		const INK2 = "var(--dsw-alias-label-secondary, #6b7280)";
-		const GRID = "var(--dsw-alias-border-l1, #e5e7eb)";
-		const TOKEN_COLORS = ["rgb(30,64,175)", "rgb(37,99,235)", "rgb(96,165,250)", "rgb(191,219,254)"];
-		const TOKEN_NAMES = ["输入", "缓存写入", "输出", "缓存命中"];
-		// 「顺序渐变色阶」配色方案：第 1 名（总消费最高）最深垫底，名次越靠后越浅，
-		// 色相按各自方向轻微漂移。三套可选（页内切换，localStorage 记忆）：
-		//   橙→黄：hue 20°→64°  蓝→紫：hue 212°→250°  蓝→浅蓝：hue 212°→200°
-		const COLOR_SCHEMES = {
-			"orange-yellow": { label: "橙→黄", dot: "#F96100", hue: 20, sat: 95, hueStep: 4 },
-			"blue-purple": { label: "蓝→紫", dot: "#2E7CE6", hue: 212, sat: 75, hueStep: 3.5 },
-			"blue-light": { label: "蓝→浅蓝", dot: "#7CC0F5", hue: 212, sat: 75, hueStep: -1 },
-		};
-		function schemeColor(i, s) {
-			const light = Math.min(50 + i * 5, 78);
-			const hue = s.hue + i * s.hueStep;
-			const sat = Math.max(s.sat - i * 2, 65);
-			return "hsl(" + hue + ", " + sat + "%, " + light + "%)";
-		}
-		// 色款：该方案从深（底）到浅（顶）的渐变条，直观展示色阶走向
-		function schemeSwatch(k) {
-			const s = COLOR_SCHEMES[k];
-			return "linear-gradient(to top, " + schemeColor(0, s) + ", " + schemeColor(7, s) + ")";
-		}
-		const MEMBERSHIP = { LEVEL_FREE: "免费版", LEVEL_BASIC: "基础版", LEVEL_INTERMEDIATE: "进阶版", LEVEL_ADVANCED: "高级版" };
-
-		// ---------- 前端显隐开关（服务端 ui-config，见 config.js 的 UI_SURFACES） ----------
-		// 配置改动后由配置卡片广播，已挂载的部件立刻响应，不必等下一次轮询。
-		const UI_EVENT = "dsh-cost-tracker-ui";
-		/**
-		 * 取显隐标志：只有显式 false 才算关闭。
-		 * snap 还没加载完 / 老服务端不返回该字段时按「可见」处理 —— 否则界面会先闪一下再出现。
-		 */
-		function uiOn(ui, key) {
-			return !(ui && ui[key] === false);
-		}
-		/**
-		 * 「界面显示」分组的开关清单。
-		 * 说明书（label/desc）在浏览器里必须有本地副本：配置卡片渲染时不该为了拿一段
-		 * 文案再往返一次服务端。key 与 config.js 的 UI_SURFACES 必须逐字一致 ——
-		 * test/client-render.test.js 的 [8] 会把两份清单对起来，漂移即报红。
-		 */
-		const UI_SURFACES = [
-			{
-				key: "uiDockEnabled",
-				label: "输入框上方的花费胶囊",
-				desc: "本会话花费与模型明细（会话输入区上方）。关闭后输入区不再显示任何花费信息。",
-			},
-			{
-				key: "uiPeakEnabled",
-				label: "侧边栏峰谷时段条",
-				desc: "侧边栏底部的当前档位 / 倒计时。关闭后峰谷切换弹窗与系统通知一并停用；只想留提醒不想要时段条时，请改用「峰谷计价与提示」里的提示开关。",
-			},
-			{
-				key: "uiDashboardEnabled",
-				label: "设置页「花费统计」看板",
-				desc: "设置页左侧导航的花费统计入口与看板。关闭后该入口隐藏，插件仍照常记账并同步云端。",
-			},
-		];
-
-		// ---------- styles ----------
-		function applyStyles(ctx) {
-			const css = `
+/** alpha.3 renderer 安装样式时写入 data-path 的稳定路径。 */
+var DSH_STYLESHEET_PATH = "src/client/cost-tracker.css";
+/** 样式表正文：alpha.3 经 meta().stylesheets、rc.5 经手工 <style> 共用同一份。 */
+var COST_TRACKER_CSS = `
 .cost-wrap { padding: 4px 2px 28px; color: var(--dsw-alias-label-primary, #171a1f); font-size: 13px; }
 .cost-h1 { font-size: 16px; font-weight: 600; margin: 2px 0 12px; display: flex; align-items: center; gap: 8px; }
 .cost-h1 .cost-icon { flex: none; }
@@ -311,16 +227,159 @@ window.__ModuleLoader__.load({
 .cost-subblock { border-top: .5px dashed var(--dsw-alias-border-l2, #e5e7eb); margin-top: 10px; padding-top: 10px; }
 .cost-list { font-size: 12px; color: var(--dsw-alias-label-secondary, #5b6472); line-height: 1.7; }
 `;
-			// 先打归属标记再插入：宿主在 style[data-plugin] 上做归属记账，
-			// 未标注的标签会被下一个物化的模块用 claimStyles() 认领走
-			// （随后 removeOwnedStyles() 会在该模块失效时连带删除）。
-			if (document.querySelector('style[data-plugin-css="' + DSH_STYLE_TAG_ID + '"]') !== null) return;
-			const tag = document.createElement("style");
-			tag.setAttribute("data-plugin", DSH_BUNDLE_ID);
-			tag.setAttribute("data-plugin-css", DSH_STYLE_TAG_ID);
-			tag.textContent = css;
-			document.head.appendChild(tag);
-			ctx.effect(() => () => { tag.remove(); }, "cost-tracker: styles");
+
+var DSH_REGISTRATION = {
+	id: DSH_BUNDLE_ID,
+	factory: (require) => {
+		var module = { exports: {} };
+		var exports = module.exports;
+		Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
+		const React = require("react");
+
+		// ---------- api helper (replaces host.call) ----------
+		function apiCall(method, args) {
+			return fetch("/api/cost-tracker/" + method, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify(args || {}),
+			}).then((r) => r.json());
+		}
+
+		const e = React.createElement;
+		/** 「设置 → 花费统计」分区 id：settings.section 与 settings.section.icon 必须共用 */
+		const COST_SECTION_ID = "cost-dashboard";
+		const useState = React.useState;
+		const useEffect = React.useEffect;
+		const useRef = React.useRef;
+
+		const BLUE = "var(--dsw-alias-state-business-primary, #4176e6)";
+		const AMBER = "var(--dsw-alias-state-warn-primary, #d97706)";
+		const GREEN = "var(--dsw-alias-state-success-primary, #16a34a)";
+		const RED = "var(--dsw-alias-state-error-primary, #dc2626)";
+		const GRAY = "var(--dsw-alias-label-tertiary, #9ca3af)";
+		const INK2 = "var(--dsw-alias-label-secondary, #6b7280)";
+		const GRID = "var(--dsw-alias-border-l1, #e5e7eb)";
+		const TOKEN_COLORS = ["rgb(30,64,175)", "rgb(37,99,235)", "rgb(96,165,250)", "rgb(191,219,254)"];
+		const TOKEN_NAMES = ["输入", "缓存写入", "输出", "缓存命中"];
+		// 「顺序渐变色阶」配色方案：第 1 名（总消费最高）最深垫底，名次越靠后越浅，
+		// 色相按各自方向轻微漂移。三套可选（页内切换，localStorage 记忆）：
+		//   橙→黄：hue 20°→64°  蓝→紫：hue 212°→250°  蓝→浅蓝：hue 212°→200°
+		const COLOR_SCHEMES = {
+			"orange-yellow": { label: "橙→黄", dot: "#F96100", hue: 20, sat: 95, hueStep: 4 },
+			"blue-purple": { label: "蓝→紫", dot: "#2E7CE6", hue: 212, sat: 75, hueStep: 3.5 },
+			"blue-light": { label: "蓝→浅蓝", dot: "#7CC0F5", hue: 212, sat: 75, hueStep: -1 },
+		};
+		function schemeColor(i, s) {
+			const light = Math.min(50 + i * 5, 78);
+			const hue = s.hue + i * s.hueStep;
+			const sat = Math.max(s.sat - i * 2, 65);
+			return "hsl(" + hue + ", " + sat + "%, " + light + "%)";
+		}
+		// 色款：该方案从深（底）到浅（顶）的渐变条，直观展示色阶走向
+		function schemeSwatch(k) {
+			const s = COLOR_SCHEMES[k];
+			return "linear-gradient(to top, " + schemeColor(0, s) + ", " + schemeColor(7, s) + ")";
+		}
+		const MEMBERSHIP = { LEVEL_FREE: "免费版", LEVEL_BASIC: "基础版", LEVEL_INTERMEDIATE: "进阶版", LEVEL_ADVANCED: "高级版" };
+
+		// ---------- 前端显隐开关（服务端 ui-config，见 config.js 的 UI_SURFACES） ----------
+		// 配置改动后由配置卡片广播，已挂载的部件立刻响应，不必等下一次轮询。
+		const UI_EVENT = "dsh-cost-tracker-ui";
+		/**
+		 * 取显隐标志：只有显式 false 才算关闭。
+		 * snap 还没加载完 / 老服务端不返回该字段时按「可见」处理 —— 否则界面会先闪一下再出现。
+		 */
+		function uiOn(ui, key) {
+			return !(ui && ui[key] === false);
+		}
+		/**
+		 * 「界面显示」分组的开关清单。
+		 * 说明书（label/desc）在浏览器里必须有本地副本：配置卡片渲染时不该为了拿一段
+		 * 文案再往返一次服务端。key 与 config.js 的 UI_SURFACES 必须逐字一致 ——
+		 * test/client-render.test.js 的 [8] 会把两份清单对起来，漂移即报红。
+		 */
+		const UI_SURFACES = [
+			{
+				key: "uiDockEnabled",
+				label: "输入框上方的花费胶囊",
+				desc: "本会话花费与模型明细（会话输入区上方）。关闭后输入区不再显示任何花费信息。",
+			},
+			{
+				key: "uiPeakEnabled",
+				label: "侧边栏峰谷时段条",
+				desc: "侧边栏底部的当前档位 / 倒计时。关闭后峰谷切换弹窗与系统通知一并停用；只想留提醒不想要时段条时，请改用「峰谷计价与提示」里的提示开关。",
+			},
+			{
+				key: "uiDashboardEnabled",
+				label: "设置页「花费统计」看板",
+				desc: "设置页左侧导航的花费统计入口与看板。关闭后该入口隐藏，插件仍照常记账并同步云端。",
+			},
+		];
+
+		// ---------- styles ----------
+		/**
+		 * alpha.3+ 的 renderer 会把 meta().stylesheets 安装成
+		 * `style[data-plugin][data-path]`，style 隔离模式下自动包 @scope。
+		 * 判断宿主是否已经接管样式：
+		 *   · 启动图里本插件行带 isolation（style / script / scriptandstyle）—— alpha.3+ 独有；
+		 *   · 主文档已有 renderer 安装的 data-path 样式，或上一轮已插过旧标签（HMR 去重）。
+		 * 两者都没有时按旧宿主（rc.5 及更老）处理，走手工 <style> 兜底。
+		 */
+		/**
+		 * 客户端宿主是否有 meta().stylesheets / data-path 能力。
+		 * 0.2.3 起 renderer 实装该能力（0.2.2-rc.5 实装包没有）；用启动图的 release
+		 * 版本做能力门，避免默认模式既由 renderer 安装、又插一张重复的旧 <style>。
+		 * 版本不可读时返回 false，仍按旧宿主兜底，不会丢样式。
+		 */
+		function clientSupportsStylesheetMeta() {
+			try {
+				var version = window.__DSH_BOOT__ && window.__DSH_BOOT__.release && window.__DSH_BOOT__.release.version;
+				if (typeof version !== "string") return false;
+				var m = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
+				if (!m) return false;
+				var major = +m[1], minor = +m[2], patch = +m[3];
+				return major > 0 || minor > 2 || (minor === 2 && patch >= 3);
+			} catch (e) { return false; }
+		}
+
+		function rendererOwnsStyles() {
+			try {
+				var rows = window.__DSH_BOOT__ && window.__DSH_BOOT__.entries;
+				if (Array.isArray(rows)) {
+					for (var i = 0; i < rows.length; i++) {
+						var row = rows[i];
+						if (!row || (row.id !== DSH_BUNDLE_ID && row.id !== DSH_BUNDLE_ID + "/client")) continue;
+						if (row.isolation !== undefined && row.isolation !== null) return true;
+					}
+				}
+			} catch (e) { /* 启动图不可读：按旧宿主处理 */ }
+			if (clientSupportsStylesheetMeta()) return true;
+			try {
+				return document.querySelector('style[data-plugin="' + DSH_BUNDLE_ID + '"][data-path]') !== null
+					|| document.querySelector('style[data-plugin-css="' + DSH_STYLE_TAG_ID + '"]') !== null;
+			} catch (e) { return false; }
+		}
+
+		function applyStyles(ctx) {
+			if (rendererOwnsStyles()) return;
+			var tag = null;
+			var disposed = false;
+			ctx.effect(() => () => { disposed = true; if (tag) tag.remove(); }, "cost-tracker: styles");
+			var inject = function () {
+				if (disposed || tag || rendererOwnsStyles()) return;
+				// 先打归属标记再插入：宿主在 style[data-plugin] 上做归属记账，
+				// 未标注的标签会被下一个物化的模块用 claimStyles() 认领走
+				// （随后 removeOwnedStyles() 会在该模块失效时连带删除）。
+				tag = document.createElement("style");
+				tag.setAttribute("data-plugin", DSH_BUNDLE_ID);
+				tag.setAttribute("data-plugin-css", DSH_STYLE_TAG_ID);
+				tag.textContent = COST_TRACKER_CSS;
+				document.head.appendChild(tag);
+			};
+			// rc.5 不识别 meta：等一个微任务再探测，避免 alpha.3 renderer 抢先安装时
+			// 重复注入；两条路径互斥，rc.5 仍能拿到完整样式。
+			if (typeof queueMicrotask === "function") queueMicrotask(inject);
+			else setTimeout(inject, 0);
 		}
 
 		function pluginIcon(size) {
@@ -3172,48 +3231,120 @@ window.__ModuleLoader__.load({
 			return e(CostDock, props || {});
 		}
 
-		const inject = ["slots"];
+		// 不能把 slots 声明成**必需注入**：Cordis 在必需服务缺席时让 fiber 保持
+		// pending，apply() 根本不会执行，apply 内的缺 slots 诊断就永远不可达
+		// （alpha.3 的 boot audit 只会显示 “waiting for activation”）。这里改为空注入，
+		// 用 ctx.inject 保留“服务晚到时自动挂载”，并用看门狗在始终缺席时告警。
+		const inject = [];
+		var SLOTS_WARN_DELAY_MS = 250;
 		function apply(ctx) {
 			applyStyles(ctx);
-			const slots = ctx.get("slots");
-			if (slots === undefined) return;
-			// 「花费统计」设置分区：看板 + 页头齿轮进入的配置页（见 CostSection 注释）
-			slots.inject("settings.section", () => slots.register(
-				{ name: "settings.section", id: "cost-dashboard", order: 30, label: "花费统计" },
-				() => e(CostSection, {}),
-			));
-			// 插件配置卡片（设置 → 插件 → 插件配置）：以 settings 命名空间为键，**兼容入口**。
-			// 这里必须**无条件** inject，不能拿 slots.entries(key).length 当"插槽是否存在"的探测：
-			// entries 数的是"已经注册进该槽的条目"，而条目正是由各插件在插槽声明后才注册的，
-			// 所以在插件 apply 阶段它恒为空 —— 用探测就会把卡片永远挡在门外（1.8.0 的缺陷）。
-			// 宿主的官方卡片（dsh-client-ui-settings-plugins）与 dsh-context 都是无条件 inject：
-			// 插槽未声明时回调不触发、声明时自动触发，既不会误判也不需要重试。
-			//
-			// v1.9.3：DSH 0.1.7-alpha.2 起宿主已删除该插槽（「内置插件」分区改为只读清单），
-			// 回调自然不触发 ⇒ 保留注册在 0.1.7+ 上是零成本的空操作；
-			// 仍声明该插槽的旧宿主照旧显示这张卡片，且它与分区内配置页共用 ConfigPanel，
-			// 字段、校验、写接口完全一致（只是外壳不同）。
-			const pluginItemKey = "settings.plugin.item";
-			slots.inject(pluginItemKey, () => slots.register(
-				{ name: pluginItemKey, key: "cost-tracker" },
-				() => e(ConfigPanel, { mode: "card" }),
-			));
-			slots.inject("conversation.composer.dock", () => slots.register(
-				{ name: "conversation.composer.dock", id: "cost", order: 1 },
-				(props) => e(StatusLine, props || {}),
-			));
-			// 侧边栏底部峰谷时段条 + 切换前弹窗（常驻，无需活跃会话；wide=false 为窄栏态）
-			slots.inject("sidebar.footer.action", () => slots.register(
-				{ name: "sidebar.footer.action", id: "cost-peak", order: 8 },
-				(props) => e(PeakSidebar, props || {}),
-			));
+			let installed = false;
+			function mount(slots) {
+				if (installed || slots === undefined) return;
+				installed = true;
+				// 「花费统计」设置分区：看板 + 页头齿轮进入的配置页（见 CostSection 注释）
+				slots.inject("settings.section", () => slots.register(
+					{ name: "settings.section", id: COST_SECTION_ID, order: 30, label: "花费统计" },
+					() => e(CostSection, {}),
+				));
+				// 侧边栏分区图标：官方 settings.section.icon 插槽（list/inline，按 id 过滤）。
+				// alpha.3 的 settings shell 按 `{ only: row.id, fallback: navIcon(row.id) }` 渲染，
+				// 因此 id 必须与 settings.section 完全一致；插槽缺失时宿主自动回落齿轮。
+				slots.inject("settings.section.icon", () => slots.register(
+					{ name: "settings.section.icon", id: COST_SECTION_ID, order: 30 },
+					// 注意：pluginIcon 是返回 svg 元素的普通函数，不是组件；直接调用，
+					// 否则会把 { size } 当成数字传进 width/height（渲染出 [object Object]）。
+					(props) => pluginIcon((props && props.size) || 16),
+				));
+				// 插件配置卡片（设置 → 插件 → 插件配置）：以 settings 命名空间为键，**兼容入口**。
+				// 这里必须**无条件** inject，不能拿 slots.entries(key).length 当"插槽是否存在"的探测：
+				// entries 数的是"已经注册进该槽的条目"，而条目正是由各插件在插槽声明后才注册的，
+				// 所以在插件 apply 阶段它恒为空 —— 用探测就会把卡片永远挡在门外（1.8.0 的缺陷）。
+				// 宿主的官方卡片（dsh-client-ui-settings-plugins）与 dsh-context 都是无条件 inject：
+				// 插槽未声明时回调不触发、声明时自动触发，既不会误判也不需要重试。
+				//
+				// v1.9.3：DSH 0.1.7-alpha.2 起宿主已删除该插槽（「内置插件」分区改为只读清单），
+				// 回调自然不触发 ⇒ 保留注册在 0.1.7+ 上是零成本的空操作；
+				// 仍声明该插槽的旧宿主照旧显示这张卡片，且它与分区内配置页共用 ConfigPanel，
+				// 字段、校验、写接口完全一致（只是外壳不同）。
+				const pluginItemKey = "settings.plugin.item";
+				slots.inject(pluginItemKey, () => slots.register(
+					{ name: pluginItemKey, key: "cost-tracker" },
+					() => e(ConfigPanel, { mode: "card" }),
+				));
+				slots.inject("conversation.composer.dock", () => slots.register(
+					{ name: "conversation.composer.dock", id: "cost", order: 1 },
+					(props) => e(StatusLine, props || {}),
+				));
+				// 侧边栏底部峰谷时段条 + 切换前弹窗（常驻，无需活跃会话；wide=false 为窄栏态）
+				slots.inject("sidebar.footer.action", () => slots.register(
+					{ name: "sidebar.footer.action", id: "cost-peak", order: 8 },
+					(props) => e(PeakSidebar, props || {}),
+				));
+			}
+
+			var current = ctx.get("slots");
+			if (current !== undefined) { mount(current); return; }
+
+			// 自定义 Web roster 可能没有 ui-slots / ui-renderer 行：给出可定位的
+			// 提示，不抛异常/不白屏。宿主装配期间服务可能晚到，因此先用
+			// ctx.inject 等待；只有等待超时才告警。
+			var warned = false;
+			var warningTimer = null;
+			function warnMissingSlots() {
+				if (warned) return;
+				warned = true;
+				if (typeof console !== "undefined" && console.warn) {
+					console.warn("[dsh-cost-tracker] slots 服务缺失：插件 UI 无法挂载（看板/胶囊/侧边栏）。"
+						+ "请在 Web profile 的 bundles/roster 中加入 @deepseek-ai/dsh-client-ui-slots；"
+						+ "插件记账与 Agent 工具不受影响。");
+				}
+			}
+			var hasInject = typeof ctx.inject === "function";
+			if (hasInject) {
+				try {
+					ctx.inject(["slots"], function (scope) {
+						if (warningTimer !== null) clearTimeout(warningTimer);
+						mount(scope.get("slots"));
+					});
+				} catch (e) {
+					// 旧宿主没有分阶段 inject：退化为一次性提示（不阻断启动）。
+					hasInject = false;
+				}
+			}
+			if (hasInject && typeof setTimeout === "function") {
+				warningTimer = setTimeout(function () {
+					if (ctx.get("slots") === undefined) warnMissingSlots();
+				}, SLOTS_WARN_DELAY_MS);
+				if (typeof ctx.effect === "function") {
+					ctx.effect(function () {
+						return function () { clearTimeout(warningTimer); };
+					}, "cost-tracker: slots watchdog");
+				}
+			} else {
+				warnMissingSlots();
+			}
 		}
 
 		exports.apply = apply;
 		exports.inject = inject;
 		return module.exports;
-	}
-});
+	},
+	// 0.2.3-alpha.3 起客户端模块可声明样式表：renderer 统一安装
+	// <style data-plugin="<包名>" data-path="...">；`style` 隔离时自动包 @scope。
+	// rc.5 的 renderer 不识别 meta（实装包核验：stylesheets/data-path 零命中），
+	// 由 applyStyles() 的旧 <style data-plugin-css> 兜底。
+	meta: function () {
+		var stylesheets = {};
+		stylesheets[DSH_STYLESHEET_PATH] = {
+			text: function () { return COST_TRACKER_CSS; },
+		};
+		return { stylesheets: stylesheets };
+	},
+};
+
+window.__ModuleLoader__.load(DSH_REGISTRATION);
 
 // ------------------------------------------------------------
 // 注册名护栏（防回归）
@@ -3226,8 +3357,10 @@ window.__ModuleLoader__.load({
 // 该 id 历史上是手写字符串。v1.7.0 发布时漏了 scope 前缀（写成裸名
 // "dsh-cost-tracker"），导致所有从插件市场安装的用户客户端加载失败、插件无法加载。
 //
-// 下面两层都指向同一个单一事实源 _DSH_BUNDLE_ID，改动包名时只需改这一处；
-// 同时若宿主将来改变约定，也能在控制台给出明确指引，而不是只留一句加载器报错。
+// 护栏只校验**本插件自己的注册对象** DSH_REGISTRATION，绝不包装/监视全局
+// loader.load：alpha.3 的 boot queue 会把同一组合里的所有 bundle 依次 load()，
+// 旧实现包装全局 load 后把其他插件的每个注册都误报成本插件的事故
+// （实测 alpha.3 74 条、rc.5 67 条）。v1.7.0 类事故仍能被下面的第 1 层抓住。
 // ------------------------------------------------------------
 (function () {
 	/**
@@ -3263,37 +3396,26 @@ window.__ModuleLoader__.load({
 		}
 	}
 
-	// 第 1 层：自检本次 load() 实际写进 factories 的 id。
-	// 只在确认不一致时才动，避免覆盖别人的 loader 行为或产生误报。
-	if (typeof loader.factories !== "undefined") {
-		if (loader.factories.has(storedIdOf(_DSH_BUNDLE_ID))) return;
-		report(_DSH_BUNDLE_ID);
-		var originalLoad = loader.load;
-		loader.load = function (registration) {
-			var r = originalLoad.apply(this, arguments);
-			if (registration && typeof registration.id === "string"
-				&& storedIdOf(registration.id) !== storedIdOf(_DSH_BUNDLE_ID)) {
-				report(registration.id);
-			}
-			return r;
-		};
+	var registered = (typeof DSH_REGISTRATION === "object" && DSH_REGISTRATION) ? DSH_REGISTRATION : null;
+	var registeredId = registered && typeof registered.id === "string" ? registered.id : null;
+
+	// 第 1 层：自己的注册对象 id 与包名不一致 —— v1.7.0 类事故，必须报一次。
+	if (registeredId !== null && storedIdOf(registeredId) !== storedIdOf(_DSH_BUNDLE_ID)) {
+		report(registeredId);
 		return;
 	}
 
-	// 第 2 层：loader 尚未就绪（HTML 里的 pending queue 模式）。
-	// load() 此时只是入队，等模块系统构造时会逐条重放；这里同样不改变原行为。
-	var queue = loader.pendingQueue;
-	if (!Array.isArray(queue)) return;
-	var queuedLoad = loader.load;
-	loader.load = function (registration) {
-		var r = queuedLoad.apply(this, arguments);
-		if (registration && typeof registration.id === "string"
-			&& storedIdOf(registration.id) !== storedIdOf(_DSH_BUNDLE_ID)) {
-			report(registration.id);
-		}
-		return r;
-	};
-	if (queue.length === 0) return;
-	if (storedIdOf(queue[queue.length - 1].id) === storedIdOf(_DSH_BUNDLE_ID)) return;
-	report(queue[queue.length - 1].id);
+	// 第 2 层：自己的 id 正确，但 loader 已进入 live 模式且 factories 里没有自己，
+	// 说明加载器没有接受本次注册（例如宿主静默丢弃），仍应明确报错。
+	// queue 模式下 load() 只是入队、factories 可能尚未定义，不能据此误报。
+	// 注意：alpha.3 的 ClientModuleSystem 在 boot 后只把 mode 改成 "live"，
+	// 并**保留** pendingQueue 数组（仅 splice(0)），所以不能只看 pendingQueue 是否存在。
+	var inQueueMode = loader.mode !== undefined
+		? loader.mode !== "live"
+		: Array.isArray(loader.pendingQueue);
+	if (!inQueueMode
+		&& loader.factories && typeof loader.factories.has === "function"
+		&& !loader.factories.has(storedIdOf(_DSH_BUNDLE_ID))) {
+		report(_DSH_BUNDLE_ID);
+	}
 })();
