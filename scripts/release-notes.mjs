@@ -123,13 +123,31 @@ function withAuthor(line, author) {
 }
 
 /**
- * 从条目里取出英文部分。
+ * 中英分隔。
  *
  * 约定：CHANGELOG 条目可写成 `中文描述 ｜ English description`（全角竖线分隔），
  * 英文段取竖线右边；没有竖线时整条按原文输出。
  * 不用机翻 —— 发布说明里的技术描述翻错了比不翻更糟。
+ *
+ * 为什么不能一刀切（把任意一两个竖线都当分隔符）：ASCII 竖线在 CHANGELOG 里还兼职别的角色 ——
+ * Markdown 表格、行内代码里的联合类型与逻辑或（`'a' | 'b'`、`'x' || 'y'`）。
+ * v1.13.0 的「版本范围」条目带着 `>=0.1.0-rc.1 || >=0.2.2-rc.5 || >=0.2.3-alpha.3`，
+ * 被从中切开后线上 Release 出现「中文在 `>=0.1.0-rc.1` 处截断 + 半条表格样式英文」。
+ * 现在：有全角竖线就只按全角竖线切；否则只认**行内代码之外**、且不与相邻竖线
+ * 连写的单个 ASCII 竖线。
  */
-const EN_SPLIT = /\s*[|｜]\s*/
+const PIPE_MASK = '\u0000'
+const FULLWIDTH_SPLIT = /\s*｜\s*/
+const ASCII_SPLIT = /(?<!\|)\s+\|\s+(?!\|)/
+
+function splitZhEn(line) {
+  const s = String(line || '')
+  if (s.includes('｜')) return s.split(FULLWIDTH_SPLIT)
+  // 行内代码里的竖线先换成等长占位符（不改变下标），避免 `a || b` 被当作分隔符
+  const masked = s.replace(/`[^`]*`/g, (m) => m.replace(/\|/g, PIPE_MASK))
+  if (!masked.includes('|')) return [s]
+  return masked.split(ASCII_SPLIT).map((p) => p.split(PIPE_MASK).join('|'))
+}
 
 /** 条目末尾若带 `@xxx` 署名，拆成 { text, author } */
 const AUTHOR_TAIL = /^(.*?)\s*@([A-Za-z0-9-]+)\s*$/
@@ -141,13 +159,13 @@ function splitAuthor(line) {
 }
 
 function englishOf(line) {
-  const parts = String(line || '').split(EN_SPLIT)
+  const parts = splitZhEn(line)
   return parts.length > 1 ? parts.slice(1).join(' | ').trim() : String(line || '')
 }
 
 /** 中文段取竖线左边；没有分隔则整条 */
 function chineseOf(line) {
-  const parts = String(line || '').split(EN_SPLIT)
+  const parts = splitZhEn(line)
   return parts.length > 1 ? parts[0].trim() : String(line || '')
 }
 

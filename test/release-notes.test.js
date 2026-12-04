@@ -131,6 +131,53 @@ console.log('[6] 中英分栏：条目 `中文 ｜ English` 各取一边')
   check('英文段不混入中文', enPart.length > 0 && !enPart.includes('中文描述'), JSON.stringify(enPart.slice(0, 120)))
 }
 
+console.log('[6b] 行内代码里的 `||` / `|` 不是中英分隔符')
+{
+  // v1.13.0 线上事故：条目里的 `>=0.1.0-rc.1 || >=0.2.2-rc.5 || >=0.2.3-alpha.3`
+  // 被 `/\\s*[|｜]\\s*/` 从 `||` 处切开，中文段截断在 `>=0.1.0-rc.1`，
+  // 英文段混进「| >=0.2.2-rc.5 |  | >=0.2.3-alpha.3`；移除…」这种半条表格文本。
+  const body = [
+    '<!-- release: 兼容性 -->',
+    '### 一、版本范围',
+    '',
+    '- **版本范围**：`engines.dsh` 改为 `>=0.1.0-rc.1 || >=0.2.2-rc.5 || >=0.2.3-alpha.3`；移除过期的 client inject ｜ Version/engines were updated and the stale inject entry was removed',
+  ].join('\n')
+  const text = buildReleaseBody({ version: '9.9.9', body, prevVersion: '9.9.8' })
+  const enStart = text.indexOf('<h3 id="en-v9.9.9">')
+  const cnPart = text.slice(0, enStart)
+  const enPart = text.slice(enStart)
+
+  check(
+    '中文段保留完整 engines 表达式',
+    cnPart.includes('`>=0.1.0-rc.1 || >=0.2.2-rc.5 || >=0.2.3-alpha.3`'),
+    JSON.stringify(cnPart.slice(-280)),
+  )
+  check('中文段保留分隔符左边的后半句', cnPart.includes('移除过期的 client inject'), JSON.stringify(cnPart.slice(-200)))
+  check('英文段只有英文', enPart.includes('Version/engines were updated and the stale inject entry was removed'), JSON.stringify(enPart.slice(0, 200)))
+  check('英文段不混入中文', !enPart.includes('版本范围') && !enPart.includes('移除过期的'))
+  check('英文段没有代码残留碎片', !/^\|/m.test(enPart), JSON.stringify(enPart.slice(0, 200)))
+
+  // 没有全角竖线时：行内代码里的竖线也不能把条目切开（联合类型写法）
+  const body2 = [
+    '<!-- release: 修复 -->',
+    '### 一、返回字段',
+    '',
+    "- 响应新增 `source: 'account' | 'apikey' | 'none'` 三种取值",
+  ].join('\n')
+  const text2 = buildReleaseBody({ version: '9.9.9', body: body2, prevVersion: '' })
+  check(
+    '无全角竖线时整条保持原样',
+    text2.includes("`source: 'account' | 'apikey' | 'none'`"),
+    JSON.stringify(text2.slice(-200)),
+  )
+
+  // 兼容历史写法：ASCII「空格 + 单竖线 + 空格」仍可作中英分隔
+  const body3 = '<!-- release: 修复 -->\n### 一、老写法\n\n- 中文丁 | English D\n'
+  const text3 = buildReleaseBody({ version: '9.9.9', body: body3, prevVersion: '' })
+  const en3 = text3.slice(text3.indexOf('<h3 id="en-v9.9.9">'))
+  check('ASCII 单竖线分隔仍然生效', en3.includes('English D') && !en3.includes('中文丁'), JSON.stringify(en3.slice(0, 160)))
+}
+
 console.log('[7] 小节标题上的 @xxx 署名要落到条目上（中英各用各的句式）')
 {
   // CHANGELOG 每个 ### 小节标题末尾都写了贡献者（如「### 一、主题 @WeatherCore」）。
